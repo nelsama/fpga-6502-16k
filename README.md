@@ -3,7 +3,7 @@
 Computador retro basado en el procesador **MOS 6502** implementado en una [**Sipeed Tang Nano 9K**](https://wiki.sipeed.com/hardware/en/tang/Tang-Nano-9K/Nano-9K.html) (Gowin GW1NR-9). Incluye CPU, memoria RAM/ROM expandida, puertos GPIO bidireccionales, comunicación I2C, SPI, UART, **chip de sonido SID 6581** y **salida de vídeo HDMI** (tiles + sprites, para juegos retro).
 
 > 🆕 **32 KB de RAM** (`$0000-$7FFF`) y 16 KB de ROM (`$8000-$BFFF`). La ROM incluida es el
-> **monitor v3.0.0**, que deja a los programas 30 KB seguidos (`$0800-$7FFF`) y lee la
+> **monitor v3.1.0**, que deja a los programas 30 KB seguidos (`$0800-$7FFF`) y lee la
 > SD en **FAT16/FAT32** (tarjetas formateadas en el PC).
 
 ### Novedades (noviembre de 2026)
@@ -349,7 +349,7 @@ El chip de sonido SID está mapeado en `$D400-$D41F`, igual que en el Commodore 
 
 ## 🖥️ Monitor (ROM)
 
-La ROM incluida es el **monitor v3.0.0** (UART a 115200 baudios). Memoria según su comando `I`:
+La ROM incluida es el **monitor v3.1.0** (UART a 115200 baudios). Memoria según su comando `I`:
 
 | Rango | Uso |
 |---|---|
@@ -371,7 +371,8 @@ estaba en `$3E00-$3FFF` y partía la RAM en dos.
 | `M dir [n]` | Desensamblar (16 instrucciones por defecto) |
 | `R [dir]` | Ejecutar (`$0800` por defecto); el programa vuelve con `RTS` |
 | `XRECV [dir]` | Recibir por XMODEM |
-| `SD`, `LS`, `SAVE`, `LOAD`, `DEL`, `CAT`, `SDFMT` | Tarjeta SD (FAT16/FAT32, directorio raíz, nombres 8.3; hasta la v2.9.2 era MicroFS) |
+| `SD`, `LS`, `SAVE`, `LOAD`, `DEL`, `CAT`, `SDFMT` | Tarjeta SD (FAT16/FAT32, nombres 8.3; hasta la v2.9.2 era MicroFS) |
+| `CD`, `MKDIR`, `RMDIR` | Carpetas de la SD (desde la v3.1.0): `CD /JUEGOS`, `CD ..` |
 | `I` | Mapa de memoria |
 | `Q` / `QB` | Reset sin / con arranque de `BOOT.INI` (bit 0 de `$C004`) |
 
