@@ -2111,7 +2111,7 @@ a 2× y **no** la `D`; abajo, 12 sprites en movimiento sin cortes.
 - Para el programa es **un solo bloque de 32 KB**: los mismos ciclos por instrucción en
   toda la zona, sin wait-states ni diferencias por dirección. Se puede ejecutar código en
   cualquier parte.
-- El monitor (v3.0.0 y v3.1.0) usa `$0200-$07FF` (variables y, en `$0780-$07FF`, su pila): los
+- El monitor (v3.0.0 y posteriores) usa `$0200-$07FF` (variables y, en `$0780-$07FF`, su pila): los
   programas disponen de `$0800-$7FFF` seguido. Es una convención del monitor, no del
   hardware. Hasta la v2.8.0 la pila estaba en `$3E00-$3FFF`.
 - Al configurar la FPGA (o encender) vale **0**. El botón de reset **no la borra**.
