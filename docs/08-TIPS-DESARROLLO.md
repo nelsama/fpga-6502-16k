@@ -95,14 +95,14 @@ Es el **límite de este bitstream** (`NSL`). Al llegar a 12 sprites en la misma 
 se activa `OVERFLOW` (bit 6 de `$D803`); **del 13.º en adelante no se dibujan**
 (parpadeo/pérdida). Si tu juego tiene muchos objetos en una fila, usa **tiles**.
 
-### 1.8 Máximo 64 patrones de sprite
+### 1.8 Máximo 128 patrones de sprite
 
-El campo TILE del OAM es de **6 bits** → patrones 0-63. Si necesitas más gráficos,
+El campo TILE del OAM usa **7 bits** → patrones 0-127 (el bit 7 se ignora). Si necesitas más gráficos,
 reutiliza o cambia patrones por escena (recargando la VRAM en el blank o con el setup).
 
 > ⚠️ **Los patrones 0-2 y los tiles de fondo 0-7 NO arrancan vacíos.** El core los
 > inicializa con **arte de demo** (cara, rombo y X; tierra, césped, árbol, nube…).
-> Los 64 patrones de sprite y los 256 de fondo son utilizables, pero **sobrescribe**
+> Los 128 patrones de sprite y los 256 de fondo son utilizables, pero **sobrescribe**
 > esos índices antes de usarlos.
 >
 > Un **SETUP** (`$D816`) sí los deja a cero.

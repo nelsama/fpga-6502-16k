@@ -150,7 +150,7 @@ OAM de **32 entradas** × **5 bytes**, en **RAM distribuida RAM16** (no BSRAM):
 |--------|-------|-------------|
 | +0 | `X` | Coordenada X (0–255) |
 | +1 | `Y` | Coordenada Y (0–255); **Y >= 248 = sprite deshabilitado** |
-| +2 | `TILE` | Índice de patrón de sprite (0–63) |
+| +2 | `TILE` | Índice de patrón de sprite (0–127; bit 7 ignorado) |
 | +3 | `FLAGS` | Ver abajo |
 | +4 | `COLL_POINT` | Punto de colisión sprite↔tile (dx, dy) — ver §3.3 |
 
@@ -181,7 +181,7 @@ Dirección de un campo en el OAM (escritura indirecta): **`sprite * 5 + offset`*
 | Tamaño base | **8×8** (un patrón) |
 | Objeto grande | 16×16 = **4 sprites de 8×8** en rejilla 2×2 |
 | Objeto a 2× | 16×16 = 4 sprites con `SCALE2X`, separados **+16** px |
-| Patrones | 64 disponibles (banco `spr_arr`, 512×16 = 1 bloque BSRAM) |
+| Patrones | 128 disponibles (banco `spr_arr`, 1024×16 = 1 bloque BSRAM) |
 | Sprites en pantalla | 32 en OAM; **12 por línea** (line buffer) |
 | Prioridad | Gana el sprite **opaco** de menor índice; después se aplica **su** `PRIO` frente al fondo |
 | Transparencia entre sprites | **Sí**: donde el de delante es color 0 se ve el de detrás |
@@ -473,7 +473,7 @@ Arreglos BSRAM direccionados por separado. La VRAM son **6 bloques**:
 | Tilemap | 2048×8 | 2048 (64×32) | 1 |
 | Atributos | 2048×8 | 2048 (64×32) | 1 |
 | Patrones de fondo | 2048×16 | 2048 (tiles 0..255) | 2 |
-| Patrones de sprite | 512×16 | 512 (64×8) | 1 |
+| Patrones de sprite | 1024×16 | 1024 (128×8) | 1 |
 | **Fuente (`font_arr`)** | **2048×9** | **768 (96×8), 1bpp** | **1** |
 | **Total** | | | **6** |
 
@@ -521,12 +521,12 @@ cell_addr = (y_cell(4:0) & x_cell(5:0))    (0..2047)   -> tilemap y atributos (m
               con x_cell = (x_world/8) mod 64
                   y_cell = (y_world/8) mod 32
 pat_addr  = tile * 8 + fila                (0..2047)   -> patrón de FONDO (16 bits)
-spr_addr  = sprite_pat * 8 + fila          (0..511)    -> patrón de SPRITE (16 bits)
+spr_addr  = sprite_pat * 8 + fila          (0..1023)   -> patrón de SPRITE (16 bits)
 oam_byte = sprite * 5 + campo              (0..159)    -> X, Y, TILE, FLAGS, COLL_POINT
 ```
 
-> **Banco de sprites:** 512 palabras = **64 patrones** (0..63), banco aparte del de
-> fondo. El campo TILE del OAM es de 6 bits (0..63).
+> **Banco de sprites:** 1024 palabras = **128 patrones** (0..127), banco aparte del de
+> fondo. El campo TILE del OAM usa 7 bits (0..127); el bit 7 se ignora.
 
 > **Ojo con el mundo vacío:** al ser el mapa más grande que la pantalla, el
 > software debe **rellenar todas las celdas** (64×32) que pueda alcanzar el scroll.

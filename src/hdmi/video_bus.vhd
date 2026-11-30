@@ -19,7 +19,7 @@
 --       STA $D802   ; dato -> dispara la escritura
 --
 --   ESCRIBIR PATRONES DE SPRITE (area 11, bit 3 de $D801 = 1):
---       STA $D800   ; dir[7:0]  (dir = sprite*8 + fila ; sprite 0..63)
+--       STA $D800   ; dir[7:0]  (dir = sprite*8 + fila ; sprite 0..127)
 --       STA $D801   ; $C8 | (dir[10:8] & 3)  (area=11, bit3=1, pat_hi=0 -> plano0)
 --       STA $D802   ; plano 0 (8 bits)
 --       STA $D801   ; $E8 | (dir[10:8] & 3)  (area=11, bit3=1, pat_hi=1 -> plano1)

@@ -189,3 +189,22 @@ Columnas 2 y 3 con `Place_Option = 1` (ver Tips 4.4b).
 **Verificación:** 4.499.139 ciclos con píxeles y STATUS idénticos a un modelo VHDL
 independiente, y 4 escenas estáticas idénticas al modelo del Apéndice B del manual.
 Probado en la placa con `demo_spr12`.
+
+## 9. Banco de patrones de sprite de 64 a 128
+
+`spr_arr` pasa de 512×16 a 1024×16 (sigue en un BSRAM de 18 Kbit), el campo
+TILE del OAM (`oa_t`) a 7 bits y la entrada del line buffer (`lb_pay`) a 18 bits.
+
+| Recurso | 64 patrones | 128 patrones |
+|---|---:|---:|
+| Logic | 5315 | **5316 (62 %)** |
+| RAM16 | 45 | 45 |
+| CLS | 3552 (83 %) | **3535 (82 %)** |
+| BSRAM | 19 / 26 | 19 / 26 |
+| Fmax `pix` (27 MHz) | 34,2 | **35,5** |
+
+Sin slack negativo en ningún reloj. Las RAM16 no crecen porque se agrupan en
+bloques de 4 bits: 6 y 7 bits ocupan lo mismo, y 17 y 18 también. La mejora de
+CLS y Fmax es ruido del place & route.
+
+**Verificación:** probado en la placa con el bitstream de este build.

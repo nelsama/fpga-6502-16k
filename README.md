@@ -524,7 +524,7 @@ El SID es mono: suena igual por los dos canales. Para monitores solo DVI, genér
 - **Capas:** margen (`BG_COLOR`) → fondo (tiles) → sprites (con prioridad).
 - **Fondo:** tilemap de **64×32 celdas** (mayor que la pantalla 40×30 → scroll),
   256 patrones de 8×8 en **2bpp** (4 colores c/u).
-- **Sprites:** 32 en OAM (8×8), 64 patrones, con flips X/Y, prioridad, **escala 2×**,
+- **Sprites:** 32 en OAM (8×8), 128 patrones, con flips X/Y, prioridad, **escala 2×**,
   **X de 9 bits** (0-511) y **transparencia entre sprites**. **Hasta 12 sprites por
   línea** (ver el manual §13).
 - **Scroll** horizontal y vertical sobre el mapa, con envoltura.

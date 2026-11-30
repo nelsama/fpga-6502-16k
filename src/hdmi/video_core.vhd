@@ -324,6 +324,7 @@ architecture rtl of video_core is
     --   OJO: como array lineal de 160 bytes Gowin lo duplicaba en FF y RAM16.
     -- ========================================================================
     type oam8_t is array (0 to 31) of std_logic_vector(7 downto 0);
+    type oam7_t is array (0 to 31) of std_logic_vector(6 downto 0);
     type oam6_t is array (0 to 31) of std_logic_vector(5 downto 0);
     type oam2_t is array (0 to 31) of std_logic_vector(1 downto 0);
     attribute syn_ramstyle : string;
@@ -332,7 +333,7 @@ architecture rtl of video_core is
     attribute syn_ramstyle of oa_x : signal is "distributed_ram";
     signal oa_y : oam8_t := (others => (others => '0'));
     attribute syn_ramstyle of oa_y : signal is "distributed_ram";
-    signal oa_t : oam6_t := (others => (others => '0'));
+    signal oa_t : oam7_t := (others => (others => '0'));   -- TILE 0..127
     attribute syn_ramstyle of oa_t : signal is "distributed_ram";
     signal oa_f : oam8_t := (others => (others => '0'));
     attribute syn_ramstyle of oa_f : signal is "distributed_ram";
@@ -358,16 +359,16 @@ architecture rtl of video_core is
     constant NSL : integer := 12;   -- sprites maximos por linea
 
     type lb_x_t   is array (0 to NSL-1) of unsigned(8 downto 0);
-    type lb_pay_t is array (0 to 15) of std_logic_vector(16 downto 0);
-    --   bit 16..11 = tile | 10 = prio | 9 = flipx | 8..7 = paleta
+    type lb_pay_t is array (0 to 15) of std_logic_vector(17 downto 0);
+    --   bit 17..11 = tile (0..127) | 10 = prio | 9 = flipx | 8..7 = paleta
     --   bit 6..4   = fila | 3..0 = X(3:0) (basta para el desplazamiento 0..15)
     signal lb_x    : lb_x_t := (others => (others => '0'));
     signal lb_scale: std_logic_vector(NSL-1 downto 0) := (others => '0');
     signal lb_pay  : lb_pay_t := (others => (others => '0'));
     attribute syn_ramstyle of lb_pay : signal is "distributed_ram";
     signal lb_we   : std_logic;
-    signal lb_din  : std_logic_vector(16 downto 0);
-    signal lb_dout : std_logic_vector(16 downto 0);
+    signal lb_din  : std_logic_vector(17 downto 0);
+    signal lb_dout : std_logic_vector(17 downto 0);
     signal lb_sel  : unsigned(3 downto 0);
     signal ev_sx   : unsigned(8 downto 0);
     signal ev_scale: std_logic;
@@ -431,8 +432,8 @@ architecture rtl of video_core is
     signal attr_rd_addr  : unsigned(10 downto 0) := (others => '0');
     signal solid_hit     : std_logic := '0';   -- 1 si algun sprite toco tile solido
 
-    -- Patron del sprite (banco spr_pat de 64 patrones de 8x8)
-    signal spr_pat_addr : unsigned(8 downto 0) := (others => '0');   -- 0..511
+    -- Patron del sprite (banco spr_pat de 128 patrones de 8x8)
+    signal spr_pat_addr : unsigned(9 downto 0) := (others => '0');   -- 0..1023
     signal spr_pat_data : std_logic_vector(15 downto 0) := (others => '0');
 
     -- Pixel de sprite, alineado al pipeline del fondo
@@ -974,7 +975,7 @@ begin
                 ob_y(to_integer(oam_spr)) <= vid_data;
             end if;
             if oam_we = '1' and oam_fld = 2 then
-                oa_t(to_integer(oam_spr)) <= vid_data(5 downto 0);
+                oa_t(to_integer(oam_spr)) <= vid_data(6 downto 0);   -- TILE 0..127 (bit 7 ignorado)
             end if;
             if oam_we = '1' and oam_fld = 3 then
                 oa_f(to_integer(oam_spr)) <= vid_data;
@@ -1351,11 +1352,11 @@ begin
     lb_pick_pal  <= lb_dout(8 downto 7);
     lb_pick_x    <= unsigned(lb_dout(3 downto 0));
 
-    -- direccion del patron del sprite: sprite(6 bits) * 8 + fila  (0..511)
+    -- direccion del patron del sprite: sprite(7 bits) * 8 + fila  (0..1023)
     --   Mientras se llena el line buffer (lb_ready = '0') el banco de patrones
     --   esta libre: se usa para leer la opacidad del sprite evaluado.
-    spr_pat_addr <= unsigned(lb_dout(16 downto 11)) & unsigned(lb_dout(6 downto 4)) when lb_ready = '1' else
-                    unsigned(lb_din(16 downto 11)) & unsigned(lb_din(6 downto 4));
+    spr_pat_addr <= unsigned(lb_dout(17 downto 11)) & unsigned(lb_dout(6 downto 4)) when lb_ready = '1' else
+                    unsigned(lb_din(17 downto 11)) & unsigned(lb_din(6 downto 4));
 
     -- pixel del sprite (SECUENCIAL, 2 ciclos, alineado con la etapa 2 del fondo):
     --   Etapa A: sx = x0_log - lb_pick_x, extraer bit del patron (spr_pat_data).
