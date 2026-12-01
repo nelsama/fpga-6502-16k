@@ -99,13 +99,16 @@ entity video_core is
 
         -- PALETA ESCRIBIBLE (dominio de video). Puerto indirecto con auto-incremento:
         --   pal_wr  : pulso de 1 ciclo de clk_pixel: escribir una entrada
-        --   pal_ptr : indice de entrada (0-15 fondo, 16-31 sprite)
+        --   pal_ptr : indice de entrada (6 bits):
+        --              0-15 fondo 0-3, 16-31 sprite 0-3,
+        --             32-47 fondo 4-7, 48-63 sprite 4-7
+        --             (bit 4 = banco, bit 5 = paletas altas)
         --   pal_lo  : color[7:0]
         --   pal_hi  : color[11:8] (bits 3:0)
         -- Al escribir (pal_wr=1) se carga la entrada pal_ptr y el puntero avanza
         -- (gestionado en video_bus).
         pal_wr      : in  std_logic;
-        pal_ptr     : in  std_logic_vector(4 downto 0);
+        pal_ptr     : in  std_logic_vector(5 downto 0);
         pal_lo      : in  std_logic_vector(7 downto 0);
         pal_hi      : in  std_logic_vector(3 downto 0);
 
@@ -220,7 +223,10 @@ architecture rtl of video_core is
     -- ========================================================================
     signal row_t1   : unsigned(2 downto 0) := (others => '0');
     signal bitidx1  : unsigned(2 downto 0) := (others => '0');
-    signal attr_d1  : std_logic_vector(1 downto 0) := (others => '0');
+    -- atributo de la celda, alineado con pat_dout (etapa 2). Se usan:
+    --   bit 7 PRIO (la celda tapa sprites), bit 5 FLIP_X, bits 2:0 paleta.
+    --   (bit 6 FLIP_Y se usa un ciclo antes, directamente de attr_dout.)
+    signal attr_d1  : std_logic_vector(7 downto 0) := (others => '0');
     signal margen1  : std_logic := '0';
     signal hs1, vs1, de1 : std_logic := '1';
 
@@ -237,29 +243,56 @@ architecture rtl of video_core is
     -- COLOR
     -- ========================================================================
     signal pixcode : std_logic_vector(1 downto 0) := (others => '0');
-    signal pal_idx : std_logic_vector(3 downto 0) := (others => '0');
+    signal bitidx_f : unsigned(2 downto 0) := (others => '0');  -- bitidx2 con FLIP_X
+    signal row_f    : unsigned(2 downto 0) := (others => '0');  -- row_t1 con FLIP_Y
+    signal pal_idx : std_logic_vector(4 downto 0) := (others => '0');
     signal pal_rgb : std_logic_vector(11 downto 0) := (others => '0');
     signal rgb12   : std_logic_vector(11 downto 0) := (others => '0');
     signal rgb24   : std_logic_vector(23 downto 0) := (others => '0');
 
-    type pal_t is array (0 to 15) of std_logic_vector(11 downto 0);
-    -- PALETAS ESCRIBIBLES POR EL CPU (Fase 13).
-    --   Antes eran 'constant'; ahora son señales inicializadas a los mismos
-    --   valores (default = comportamiento previo) y escribibles via el puerto
-    --   indirecto $D813-$D815.
-    --   Indice de entrada = paleta[3:2] + color[1:0]  (0..15).
+    type pal_t is array (0 to 31) of std_logic_vector(11 downto 0);
+    -- PALETAS ESCRIBIBLES POR EL CPU (Fase 13; 8+8 paletas desde la Fase 20).
+    --   Señales inicializadas a los valores por defecto y escribibles via el
+    --   puerto indirecto $D813-$D815.
+    --   Indice dentro del banco = paleta[4:2] + color[1:0]  (0..31).
+    --   Las paletas 4-7 arrancan como COPIA de las 0-3: un programa antiguo que
+    --   tuviera basura en el bit alto de paleta (bit 2 del atributo, bit 3 de
+    --   FLAGS) se ve igual mientras no las redefina.
+    --   Mapa de PAL_PTR (6 bits) -> banco/indice:
+    --     ptr(4) = banco (0 fondo, 1 sprite); indice = ptr(5) & ptr(3:0).
+    --     0-15 fondo 0-3 | 16-31 sprite 0-3 | 32-47 fondo 4-7 | 48-63 sprite 4-7
+    --   Viven en RAM DISTRIBUIDA (RAM16): escritura sincrona, lectura asincrona
+    --   (misma latencia que con registros). Antes eran 32x12 FF y muxes 16:1.
+    --   Cada banco tiene UN solo puerto de lectura; por eso BG_COLOR (entrada 15
+    --   del fondo, que se lee aparte para el margen) tiene su propia copia en un
+    --   registro (bg_color), que se actualiza a la vez que pal_bg(15).
     signal pal_bg : pal_t := (
         x"000", x"00A", x"0CF", x"FFF",   -- paleta 0 - TEXTO / cielo (azul / cian / blanco)
         x"000", x"A62", x"AAA", x"FFF",   -- paleta 1 - TERRENO (tierra marron / piedra gris / blanco)
         x"000", x"0A0", x"060", x"0F0",   -- paleta 2 - VEGETACION (verde / verde oscuro / verde)
-        x"000", x"888", x"840", x"48C"    -- paleta 3 - TEXTO VERDE; entrada 15 = BG_COLOR (azul cielo)
+        x"000", x"888", x"840", x"48C",   -- paleta 3 - TEXTO VERDE; entrada 15 = BG_COLOR (azul cielo)
+        -- paletas 4-7: copia de 0-3 (la entrada 31 NO es BG_COLOR)
+        x"000", x"00A", x"0CF", x"FFF",
+        x"000", x"A62", x"AAA", x"FFF",
+        x"000", x"0A0", x"060", x"0F0",
+        x"000", x"888", x"840", x"48C"
     );
     signal pal_spr : pal_t := (
         x"000", x"F80", x"840", x"000",   -- paleta 0 - piel / marron / negro
         x"000", x"00F", x"0FF", x"FFF",   -- paleta 1 - azul / cian / blanco
         x"000", x"F0F", x"F00", x"FFF",   -- paleta 2 - magenta / rojo / blanco
-        x"000", x"0F0", x"F80", x"FFF"    -- paleta 3 - verde / naranja / blanco
+        x"000", x"0F0", x"F80", x"FFF",   -- paleta 3 - verde / naranja / blanco
+        -- paletas 4-7: copia de 0-3
+        x"000", x"F80", x"840", x"000",
+        x"000", x"00F", x"0FF", x"FFF",
+        x"000", x"F0F", x"F00", x"FFF",
+        x"000", x"0F0", x"F80", x"FFF"
     );
+    attribute syn_ramstyle : string;
+    attribute syn_ramstyle of pal_bg  : signal is "distributed_ram";
+    attribute syn_ramstyle of pal_spr : signal is "distributed_ram";
+    -- copia de pal_bg(15) = BG_COLOR (margen y fondo vacio)
+    signal bg_color : std_logic_vector(11 downto 0) := x"48C";
 
     -- ========================================================================
     -- INICIALIZACION DE LA VRAM
@@ -327,7 +360,7 @@ architecture rtl of video_core is
     type oam7_t is array (0 to 31) of std_logic_vector(6 downto 0);
     type oam6_t is array (0 to 31) of std_logic_vector(5 downto 0);
     type oam2_t is array (0 to 31) of std_logic_vector(1 downto 0);
-    attribute syn_ramstyle : string;
+    -- (attribute syn_ramstyle declarado junto a las paletas)
     -- copia A: puerto de lectura del evaluador de sprites (indice oam_scan)
     signal oa_x : oam8_t := (others => (others => '0'));
     attribute syn_ramstyle of oa_x : signal is "distributed_ram";
@@ -359,16 +392,17 @@ architecture rtl of video_core is
     constant NSL : integer := 12;   -- sprites maximos por linea
 
     type lb_x_t   is array (0 to NSL-1) of unsigned(8 downto 0);
-    type lb_pay_t is array (0 to 15) of std_logic_vector(17 downto 0);
-    --   bit 17..11 = tile (0..127) | 10 = prio | 9 = flipx | 8..7 = paleta
+    type lb_pay_t is array (0 to 15) of std_logic_vector(18 downto 0);
+    --   bit 18     = paleta(2) (bit 3 de FLAGS: paletas 4-7)
+    --   bit 17..11 = tile (0..127) | 10 = prio | 9 = flipx | 8..7 = paleta(1:0)
     --   bit 6..4   = fila | 3..0 = X(3:0) (basta para el desplazamiento 0..15)
     signal lb_x    : lb_x_t := (others => (others => '0'));
     signal lb_scale: std_logic_vector(NSL-1 downto 0) := (others => '0');
     signal lb_pay  : lb_pay_t := (others => (others => '0'));
     attribute syn_ramstyle of lb_pay : signal is "distributed_ram";
     signal lb_we   : std_logic;
-    signal lb_din  : std_logic_vector(17 downto 0);
-    signal lb_dout : std_logic_vector(17 downto 0);
+    signal lb_din  : std_logic_vector(18 downto 0);
+    signal lb_dout : std_logic_vector(18 downto 0);
     signal lb_sel  : unsigned(3 downto 0);
     signal ev_sx   : unsigned(8 downto 0);
     signal ev_scale: std_logic;
@@ -394,7 +428,7 @@ architecture rtl of video_core is
     -- Seleccion durante el barrido visible: se elige el sprite de mayor
     -- prioridad (menor indice en el line buffer) que cubre el pixel actual.
     signal lb_pick_x    : unsigned(3 downto 0) := (others => '0');   -- X de 9 bits
-    signal lb_pick_pal  : std_logic_vector(1 downto 0) := (others => '0');
+    signal lb_pick_pal  : std_logic_vector(2 downto 0) := (others => '0');
     signal lb_pick_prio : std_logic := '0';   -- 1 = sprite DETRAS del fondo
     signal lb_pick_fx   : std_logic := '0';   -- flip X
     signal lb_pick_scale: std_logic := '0';   -- 1 = dibujar a 2x
@@ -412,8 +446,8 @@ architecture rtl of video_core is
     -- paleta del sprite retrasada 2 ciclos para alinearla con spr_pixcode
     -- (etapa A, N+2). Sin esto, la paleta (combinacional) se combinaba con un
     -- pixel de 2 ciclos antes -> parte del sprite cambiaba de color y parte no.
-    signal spr_pal_a      : std_logic_vector(1 downto 0) := (others => '0');
-    signal spr_pal_b      : std_logic_vector(1 downto 0) := (others => '0');
+    signal spr_pal_a      : std_logic_vector(2 downto 0) := (others => '0');
+    signal spr_pal_b      : std_logic_vector(2 downto 0) := (others => '0');
 
     signal line_y       : unsigned(7 downto 0) := (others => '0');
 
@@ -438,8 +472,8 @@ architecture rtl of video_core is
 
     -- Pixel de sprite, alineado al pipeline del fondo
     signal spr_pixcode  : std_logic_vector(1 downto 0) := (others => '0');
-    signal spl_pal_sel2 : std_logic_vector(1 downto 0) := (others => '0');
-    signal spr_pal_idx  : std_logic_vector(3 downto 0) := (others => '0');
+    signal spl_pal_sel2 : std_logic_vector(2 downto 0) := (others => '0');
+    signal spr_pal_idx  : std_logic_vector(4 downto 0) := (others => '0');
     signal spr_rgb      : std_logic_vector(11 downto 0) := (others => '0');
     signal spr_active   : std_logic := '0';
     signal spr_prio1    : std_logic := '0';
@@ -610,7 +644,7 @@ begin
         if rising_edge(clk_pixel) then
             row_t1  <= y0_world(2 downto 0);
             bitidx1 <= x0_world(2 downto 0);
-            attr_d1 <= attr_dout(1 downto 0);
+            attr_d1 <= attr_dout;
             margen1 <= margen;
             hs1 <= hs;
             vs1 <= vs;
@@ -618,7 +652,11 @@ begin
         end if;
     end process;
 
-    pat_addr <= shift_left(resize(unsigned(tile_dout), 11), 3) + resize(row_t1, 11);
+    -- FLIP_Y del tile (bit 6 del atributo): attr_dout es de la MISMA celda que
+    --   tile_dout (los dos bancos se leen con cell_addr en el mismo ciclo), asi
+    --   que la fila se invierte aqui, al formar la direccion del patron.
+    row_f    <= not row_t1 when attr_dout(6) = '1' else row_t1;
+    pat_addr <= shift_left(resize(unsigned(tile_dout), 11), 3) + resize(row_f, 11);
 
     -- ========================================================================
     -- PIPELINE ETAPA 2
@@ -1178,8 +1216,9 @@ begin
     -- PALETA ESCRIBIBLE (Fase 13)
     --   Escritura sincronizada (pulso pal_wr de 1 ciclo de clk_pixel, ya en
     --   dominio de video desde video_bus).
-    --     pal_ptr 0..15  -> banco de FONDO (pal_bg)
-    --     pal_ptr 16..31 -> banco de SPRITE (pal_spr)
+    --     pal_ptr(4) = 0 -> banco de FONDO (pal_bg), 1 -> SPRITE (pal_spr)
+    --     indice en el banco = pal_ptr(5) & pal_ptr(3:0)  (0..31)
+    --     (0-15 fondo 0-3, 16-31 sprite 0-3, 32-47 fondo 4-7, 48-63 sprite 4-7)
     --   La entrada se escribe combinando pal_hi(3:0) & pal_lo(7:0) = 12 bits.
     --   El auto-incremento del puntero lo gestiona video_bus.
     -- ========================================================================
@@ -1188,10 +1227,13 @@ begin
         if rising_edge(clk_pixel) then
             if pal_wr = '1' then
                 if pal_ptr(4) = '0' then
-                    pal_bg(to_integer(unsigned(pal_ptr(3 downto 0)))) <=
+                    pal_bg(to_integer(unsigned(pal_ptr(5) & pal_ptr(3 downto 0)))) <=
                         pal_hi & pal_lo;
+                    if pal_ptr = "001111" then
+                        bg_color <= pal_hi & pal_lo;   -- copia de BG_COLOR
+                    end if;
                 else
-                    pal_spr(to_integer(unsigned(pal_ptr(3 downto 0)))) <=
+                    pal_spr(to_integer(unsigned(pal_ptr(5) & pal_ptr(3 downto 0)))) <=
                         pal_hi & pal_lo;
                 end if;
             end if;
@@ -1231,8 +1273,11 @@ begin
     -- ========================================================================
     -- EXTRACCION DEL PIXEL
     -- ========================================================================
-    pixcode <= pat_dout(15 - to_integer(bitidx2)) & pat_dout(7 - to_integer(bitidx2));
-    pal_idx <= attr_d1 & pixcode;
+    -- FLIP_X del tile (bit 5 del atributo, alineado en attr_d1): invertir el
+    --   indice de bit dentro de la fila del patron.
+    bitidx_f <= not bitidx2 when attr_d1(5) = '1' else bitidx2;
+    pixcode <= pat_dout(15 - to_integer(bitidx_f)) & pat_dout(7 - to_integer(bitidx_f));
+    pal_idx <= attr_d1(2 downto 0) & pixcode;          -- 8 paletas de fondo
     pal_rgb <= pal_bg(to_integer(unsigned(pal_idx)));
 
     -- ========================================================================
@@ -1262,7 +1307,7 @@ begin
         if f(7) = '1' then row := not row; end if;
         ev_sx    <= unsigned(std_logic_vector'(f(2) & oa_x(n)));
         ev_scale <= f(4);
-        lb_din <= oa_t(n) & f(5) & f(6) & f(1 downto 0) & std_logic_vector(row) & oa_x(n)(3 downto 0);
+        lb_din <= f(3) & oa_t(n) & f(5) & f(6) & f(1 downto 0) & std_logic_vector(row) & oa_x(n)(3 downto 0);
         lb_we <= '0';
         if rst_n = '1' and h_cnt /= 0 and oam_scan < 32 and lb_n < NSL
            and d(8 downto 4) = 0 and (f(4) = '1' or d(3) = '0') then
@@ -1349,7 +1394,7 @@ begin
     lb_dout      <= lb_pay(to_integer(lb_sel));
     lb_pick_prio <= lb_dout(10);
     lb_pick_fx   <= lb_dout(9);
-    lb_pick_pal  <= lb_dout(8 downto 7);
+    lb_pick_pal  <= lb_dout(18) & lb_dout(8 downto 7);
     lb_pick_x    <= unsigned(lb_dout(3 downto 0));
 
     -- direccion del patron del sprite: sprite(7 bits) * 8 + fila  (0..1023)
@@ -1415,7 +1460,7 @@ begin
     -- paleta del sprite: 2 bits de paleta + 2 bits de color (banco SEPARADO
     -- del fondo). El color 0 (transparente) ya se descarta via spr_active.
     --   spr_pal_b es la paleta alineada a spr_pixcode (etapa A, N+2).
-    spl_pal_sel2 <= spr_pal_b(1 downto 0);
+    spl_pal_sel2 <= spr_pal_b;                          -- 8 paletas de sprite
     spr_pal_idx  <= spl_pal_sel2 & spr_pixcode;
     spr_rgb      <= pal_spr(to_integer(unsigned(spr_pal_idx)));
 
@@ -1475,6 +1520,7 @@ begin
     --
     --   Prioridad:
     --     - margen            -> BG_COLOR
+    --     - celda con PRIO (attr bit 7) y color != 0 -> fondo (tapa sprites)
     --     - sprite PRIO=0 activo -> sprite (delante del fondo)
     --     - fondo visible (color != 0) -> fondo
     --     - sprite PRIO=1 activo -> sprite (detras del fondo, en los huecos)
@@ -1484,11 +1530,16 @@ begin
     -- expansion a 24 bits (nibble duplicado) se hace UNA sola vez al final.
     --   Antes el mux era de 24 bits y expandia spr_rgb dos veces (PRIO 0 y 1)
     --   y el fondo otras dos: ~144 bits de mux. Ahora ~84.
-    rgb12 <= pal_bg(15) when margen2 = '1' else
+    --   bg_color es la copia en registro de pal_bg(15) (la RAM16 de la paleta
+    --   solo tiene un puerto de lectura, el de pal_idx).
+    --   PRIO de CELDA (bit 7 del atributo, attr_d1(7)): un pixel opaco de esa
+    --   celda gana a cualquier sprite, aunque el sprite tenga PRIO=0.
+    rgb12 <= bg_color   when margen2 = '1' else
+             pal_rgb    when (attr_d1(7) = '1') and (pixcode /= "00") else
              spr_rgb    when (spr_active = '1') and (spr_prio2 = '0') else
              pal_rgb    when pixcode /= "00" else
              spr_rgb    when spr_active = '1' else
-             pal_bg(15);
+             bg_color;
 
     rgb24 <= rgb12(11 downto 8) & rgb12(11 downto 8) &
              rgb12(7  downto 4) & rgb12(7  downto 4) &

@@ -3,7 +3,7 @@
 Computador retro basado en el procesador **MOS 6502** implementado en una [**Sipeed Tang Nano 9K**](https://wiki.sipeed.com/hardware/en/tang/Tang-Nano-9K/Nano-9K.html) (Gowin GW1NR-9). Incluye CPU, memoria RAM/ROM expandida, puertos GPIO bidireccionales, comunicación I2C, SPI, UART, **chip de sonido SID 6581** y **salida de vídeo HDMI** (tiles + sprites, para juegos retro).
 
 > 🆕 **32 KB de RAM** (`$0000-$7FFF`) y 16 KB de ROM (`$8000-$BFFF`). La ROM incluida es el
-> **monitor v3.2.3**, que deja a los programas 30 KB seguidos (`$0800-$7FFF`) y lee la
+> **monitor v3.3.0**, que deja a los programas 30 KB seguidos (`$0800-$7FFF`) y lee la
 > SD en **FAT16/FAT32** (tarjetas formateadas en el PC).
 
 ### Novedades (noviembre de 2026)
@@ -17,14 +17,16 @@ Computador retro basado en el procesador **MOS 6502** implementado en una [**Sip
 | PLL de audio | pedía 648 MHz, fuera de rango | **81 MHz** |
 | Restricciones de reloj (SDC) | vacías | relojes reales |
 | Salida HDMI | DVI (solo imagen) | **HDMI con audio** y sincronismos 480p estándar |
+| Paletas | 4 de fondo + 4 de sprite | **8 + 8** (`PAL_PTR` de 6 bits) |
+| Atributo de tile | paleta y sólido | **+ FLIP_X, FLIP_Y y PRIO de celda** |
 
 **Recursos de la FPGA:**
 
 | Recurso | Uso | Total |
 |---|---:|---:|
-| Lógica (LUT + ALU + RAM16) | 5315 (62 %) | 8640 |
-| Registros | 2734 (41 %) | 6771 |
-| CLS | 3552 (82 %) | 4320 |
+| Lógica (LUT + ALU + RAM16) | 5306 (62 %) | 8640 |
+| Registros | 2743 (41 %) | 6771 |
+| CLS | 3541 (82 %) | 4320 |
 | BSRAM | 19 (73 %) | 26 |
 | DSP | 2 | 10 |
 | PLL | 2 | 2 |
@@ -104,7 +106,7 @@ El CPU controla el motor de video (tiles + sprites, estilo NES/VIC-II) por un
 | `$D80E` | `RASTER_LINE1` | W | Fin de banda media (`$FF` = sin banda) |
 | `$D80F/$D810` | `BAND3_X` lo/hi | W | Scroll X de la banda inferior |
 | `$D811/$D812` | `BAND3_Y` lo/hi | W | Scroll Y de la banda inferior |
-| `$D813` | `PAL_PTR` | W | Puntero de paleta (0-15 fondo, 16-31 sprite) |
+| `$D813` | `PAL_PTR` | W | Puntero de paleta (0-15 fondo 0-3, 16-31 sprite 0-3, 32-47 fondo 4-7, 48-63 sprite 4-7) |
 | `$D814` | `PAL_LO` | W | Color de paleta, bits 7:0 (RGB444) |
 | `$D815` | `PAL_HI` | W | Color de paleta, bits 11:8 → escribe + auto-incrementa `PAL_PTR` |
 | `$D816` | `SETUP` | W | Escribir cualquier valor **dispara el setup de hardware** (limpiar VRAM + re-expandir fuente) |
@@ -349,7 +351,7 @@ El chip de sonido SID está mapeado en `$D400-$D41F`, igual que en el Commodore 
 
 ## 🖥️ Monitor (ROM)
 
-La ROM incluida es el **monitor v3.2.3** (UART a 115200 baudios). Memoria según su comando `I`:
+La ROM incluida es el **monitor v3.3.0** (UART a 115200 baudios). Memoria según su comando `I`:
 
 | Rango | Uso |
 |---|---|
@@ -523,8 +525,10 @@ El SID es mono: suena igual por los dos canales. Para monitores solo DVI, genér
 
 - **Capas:** margen (`BG_COLOR`) → fondo (tiles) → sprites (con prioridad).
 - **Fondo:** tilemap de **64×32 celdas** (mayor que la pantalla 40×30 → scroll),
-  256 patrones de 8×8 en **2bpp** (4 colores c/u).
-- **Sprites:** 32 en OAM (8×8), 128 patrones, con flips X/Y, prioridad, **escala 2×**,
+  256 patrones de 8×8 en **2bpp** (4 colores c/u), **8 paletas**, y por celda
+  **flips X/Y** y **prioridad sobre los sprites** (para pasar por detrás de columnas,
+  puertas…).
+- **Sprites:** 32 en OAM (8×8), 128 patrones, **8 paletas**, con flips X/Y, prioridad, **escala 2×**,
   **X de 9 bits** (0-511) y **transparencia entre sprites**. **Hasta 12 sprites por
   línea** (ver el manual §13).
 - **Scroll** horizontal y vertical sobre el mapa, con envoltura.

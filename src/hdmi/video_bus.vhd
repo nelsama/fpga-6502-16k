@@ -90,14 +90,15 @@ entity video_bus is
         b3y_out     : out std_logic_vector(10 downto 0);
 
         -- PALETA ESCRIBIBLE (Fase 13): puerto indirecto con auto-incremento.
-        --   $D813 = PAL_PTR  (puntero 0..31: 0-15 fondo, 16-31 sprite)
+        --   $D813 = PAL_PTR  (puntero 0..63: 0-15 fondo 0-3, 16-31 sprite 0-3,
+        --                     32-47 fondo 4-7, 48-63 sprite 4-7)
         --   $D814 = PAL_LO   (color[7:0])
         --   $D815 = PAL_HI   (color[11:8] en bits 3:0) -> escribe y ptr++
-        --   El auto-incremento SATURA en 31 (no vuelve a 0). Tras escribir la
-        --   entrada 31 el puntero queda en 31: reescribirla no toca otras entradas.
+        --   El auto-incremento SATURA en 63 (no vuelve a 0). Tras escribir la
+        --   entrada 63 el puntero queda en 63: reescribirla no toca otras entradas.
         --   Para volver a empezar hay que recargar $D813.
         pal_wr_out  : out std_logic;                     -- pulso (dominio CPU->video)
-        pal_ptr_out : out std_logic_vector(4 downto 0);
+        pal_ptr_out : out std_logic_vector(5 downto 0);
         pal_lo_out  : out std_logic_vector(7 downto 0);
         pal_hi_out  : out std_logic_vector(3 downto 0);
 
@@ -173,7 +174,7 @@ architecture rtl of video_bus is
     signal ct_s2      : std_logic := '0';
 
     -- PALETA ESCRIBIBLE ($D813-$D815): registros en clk_sys + cruce por toggle.
-    signal pal_ptr_r  : std_logic_vector(4 downto 0) := (others => '0');
+    signal pal_ptr_r  : std_logic_vector(5 downto 0) := (others => '0');
     signal pal_lo_r   : std_logic_vector(7 downto 0) := (others => '0');
     signal pal_hi_r   : std_logic_vector(3 downto 0) := (others => '0');
     signal pal_req    : std_logic := '0';       -- toggle en clk_sys
@@ -181,9 +182,9 @@ architecture rtl of video_bus is
     signal pal_sync1  : std_logic := '0';
     signal pal_sync2  : std_logic := '0';
     signal pal_sync3  : std_logic := '0';
-    signal pal_ptr_s   : std_logic_vector(4 downto 0) := (others => '0');  -- ptr latcheado
-    signal pal_ptr_v   : std_logic_vector(4 downto 0) := (others => '0');  -- 2FF en clk_vid
-    signal pal_ptr_v2  : std_logic_vector(4 downto 0) := (others => '0');
+    signal pal_ptr_s   : std_logic_vector(5 downto 0) := (others => '0');  -- ptr latcheado
+    signal pal_ptr_v   : std_logic_vector(5 downto 0) := (others => '0');  -- 2FF en clk_vid
+    signal pal_ptr_v2  : std_logic_vector(5 downto 0) := (others => '0');
     signal pal_lo_v    : std_logic_vector(7 downto 0) := (others => '0');
     signal pal_lo_v2   : std_logic_vector(7 downto 0) := (others => '0');
     signal pal_hi_v    : std_logic_vector(3 downto 0) := (others => '0');
@@ -337,7 +338,7 @@ begin
                 elsif cpu_rw = '0' and is_vid_hi = '1' then
                     addr_hi_reg <= cpu_data_in;
                 elsif cpu_rw = '0' and cpu_addr = x"D813" then
-                    pal_ptr_r <= cpu_data_in(4 downto 0);
+                    pal_ptr_r <= cpu_data_in(5 downto 0);
                 elsif cpu_rw = '0' and cpu_addr = x"D814" then
                     pal_lo_r <= cpu_data_in;
                 end if;
@@ -351,14 +352,14 @@ begin
 
                 -- Escritura de PAL_HI ($D815): en el PRIMER ciclo -> latchear
                 -- el puntero actual y el color, disparar el toggle y auto-incrementar.
-                -- El puntero es de 5 bits (0..31): 0-15 fondo, 16-31 sprite. El
-                -- auto-incremento SATURA en 31 en vez de desbordar a 0; envolver
-                -- haria que la entrada 31 fuese inalcanzable y que la escritura
-                -- siguiente pisara pal_bg(0) (= BG_COLOR).
+                -- El puntero es de 6 bits (0..63, ver el mapa arriba). El
+                -- auto-incremento SATURA en 63 en vez de desbordar a 0; envolver
+                -- haria que la entrada 63 fuese inalcanzable y que la escritura
+                -- siguiente pisara pal_bg(0).
                 if (pal_active = '1') and (pal_active_d = '0') then
                     pal_hi_r  <= cpu_data_in(3 downto 0);  -- color[11:8]
                     pal_ptr_s <= pal_ptr_r;               -- puntero de esta entrada
-                    if pal_ptr_r /= "11111" then
+                    if pal_ptr_r /= "111111" then
                         pal_ptr_r <= std_logic_vector(unsigned(pal_ptr_r) + 1);
                     end if;
                     pal_req   <= not pal_req;             -- toggle: UNA vez

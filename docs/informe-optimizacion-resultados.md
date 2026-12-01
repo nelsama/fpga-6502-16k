@@ -75,7 +75,7 @@ end if;   -- se limpia en v_cnt = V_VISIBLE
 |---|---|---|
 | A | Bit 7 del tile | ❌ Rompe la fruta: `$80–$FF` son tiles gráficos del Pac-Man, no una copia de fuente |
 | B | Bit 2 del atributo, sin alinear | ❌ Selector en celda vecina (`attr_d1` va 1 ciclo por delante de `pat_dout`) → corrompe plano 1 |
-| C | Bit 2 del atributo, alineado (`ctxt2`) | ❌ Lógicamente correcto (4215 CLS) pero **cuelga el arranque** en «Montando MicroFS…», determinista |
+| C | Bit 2 del atributo, alineado (`ctxt2`) | ❌ Lógicamente correcto (4215 CLS) pero **cuelga el arranque** en «Montando MicroFS…» (monitor de entonces: MicroFS hasta la v2.9.2; hoy la SD es FAT16/FAT32), determinista |
 
 El intento C es la prueba: 9 CLS extra de lógica determinista no pueden colgar un módulo SPI. Cambió la colocación global y degradó el dominio de la SD.
 
@@ -208,3 +208,55 @@ bloques de 4 bits: 6 y 7 bits ocupan lo mismo, y 17 y 18 también. La mejora de
 CLS y Fmax es ruido del place & route.
 
 **Verificación:** probado en la placa con el bitstream de este build.
+
+## 10. Paletas en RAM16, 8+8 paletas y atributo de tile completo
+
+Tres fases, compiladas por separado:
+
+1. **Paletas en RAM16** (`syn_ramstyle = "distributed_ram"`) y `BG_COLOR` en una copia
+   de 12 bits, porque cada banco de RAM16 tiene un solo puerto de lectura.
+2. **8+8 paletas**: `pal_bg`/`pal_spr` de 16 a 32 entradas, `PAL_PTR` de 5 a 6 bits
+   (0-31 igual que antes; 32-47 fondo 4-7, 48-63 sprite 4-7). Las paletas 4-7 arrancan
+   como copia de las 0-3. Paleta de fondo = atributo bits 2:0; de sprite = FLAGS
+   bit 3 + bits 1:0 (el line buffer pasa de 18 a 19 bits).
+3. **Atributo de tile**: `FLIP_Y` (bit 6) al formar `pat_addr`, `FLIP_X` (bit 5) al
+   extraer el píxel, y `PRIO` de celda (bit 7) en el mux de color. `attr_d1` lleva el
+   byte entero alineado con `pat_dout`.
+
+| Recurso | §9 (128 patrones) | Fase 1 (RAM16) | Fases 2+3 |
+|---|---:|---:|---:|
+| Logic | 5316 | 5187 | **5306 (62 %)** |
+| Register | 2734 | 2734 | **2743** |
+| RAM16 | 45 | 45 | **51** |
+| CLS | 3535 (82 %) | 3479 (81 %) | **3541 (82 %)** |
+| BSRAM | 19 / 26 | 19 / 26 | 19 / 26 |
+| Fmax `pix` (27 MHz) | 35,5 | 35,3 | **36,0** |
+
+Sin slack negativo y sin latches. Gowin ya metía las paletas en RAM16 antes de la
+fase 1: lo que ahorró esa fase fue quitar la segunda lectura (la de `BG_COLOR`). Por
+eso duplicar las paletas solo cuesta 6 RAM16.
+
+**Verificación (GHDL 6.0, `video_core` completo con un stub de `hdmi_phy`):**
+
+- **Compatibilidad:** core anterior contra core nuevo con un programa "antiguo"
+  (atributos sin los bits 2/5/6/7, FLAGS sin el bit 3): salida TMDS (vídeo y audio),
+  `STATUS` y `setup_busy` idénticos en 1,6 millones de ciclos con dos semillas.
+- **Metamórfica:** dos copias del core nuevo, una con la función nueva y otra que
+  obtiene la misma imagen con los medios antiguos. Idénticas en 1,2 millones de ciclos
+  por modo:
+  - flips: A con `FLIP_X|FLIP_Y`, B con los patrones volteados;
+  - paletas: A con las paletas 4-7, B con las 0-3 cargadas con los mismos colores;
+  - prioridad: A con `PRIO` de celda y sprites `PRIO=0`, B sin `PRIO` de celda y
+    sprites `PRIO=1`.
+- **Mutantes:** quitar `FLIP_X`, `FLIP_Y`, el bit alto de paleta de fondo o de sprite,
+  la escritura en las paletas altas o el `PRIO` de celda hace fallar su prueba.
+
+Dos trampas del banco de pruebas, para no repetirlas:
+
+- El reloj del core (`clk_27` → stub → `clk_pixel`) llega unos deltas tarde: los
+  estímulos deben cambiar en el **flanco de bajada**, o el core mezcla la dirección
+  nueva con el `oam_we` viejo (una escritura de atributo acababa en la OAM).
+- La memoria no escrita vale `'U'` en GHDL: con patrones `'U'` el índice de paleta es
+  indefinido. Hay que escribir todos los patrones antes de comparar.
+
+**Pendiente:** probar en la placa con `examples/novedades` de la librería cc65.

@@ -109,7 +109,7 @@ architecture arch of Board is
     signal vid_band3_y  : std_logic_vector(10 downto 0);
     -- Paleta escribible (Fase 13)
     signal vid_pal_wr   : std_logic;
-    signal vid_pal_ptr  : std_logic_vector(4 downto 0);
+    signal vid_pal_ptr  : std_logic_vector(5 downto 0);
     signal vid_pal_lo   : std_logic_vector(7 downto 0);
     signal vid_pal_hi   : std_logic_vector(3 downto 0);
 

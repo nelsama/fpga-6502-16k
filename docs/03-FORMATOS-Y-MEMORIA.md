@@ -71,41 +71,33 @@ Cada fila se descompone en un byte de cada plano. El patrón completo son
 
 **Un byte por celda** del tilemap (40×30 = 1.200 bytes).
 
-> ⚠️ **Este byte está MUY infrautilizado respecto al diseño original.** El RTL
-> solo lee **3 bits**: `attr_dout(1:0)` (paleta) y `attr_dout(4)` (sólido). Los
-> bits 2, 3, 5, 6 y 7 llegan a la BSRAM y se descartan. Verificado en
-> `src/hdmi/video_core.vhd`: `attr_dout` solo se referencia al capturar la paleta
-> y en el barrido de colisión.
+> 🆕 **Desde la Fase 20** el RTL usa 7 de los 8 bits: paleta de 3 bits (8 paletas
+> de fondo), flips X/Y y prioridad por celda. Solo el bit 3 sigue libre. Un
+> programa antiguo, que deja a 0 los bits nuevos, se ve exactamente igual.
 
 ### 2.0 Estado real (implementado)
 
 ```
    bit 7     bit 6     bit 5     bit 4   bit 3   bit 2   bit 1  bit 0
- ┌─────────┬─────────┬─────────┬───────┬───────┬───────┬──────────────┐
- │  libre  │  libre  │  libre  │SOLIDO │ libre │ libre │    PALETA    │
- └─────────┴─────────┴─────────┴───────┴───────┴───────┴──────────────┘
+ ┌─────────┬─────────┬─────────┬───────┬───────┬──────────────────────┐
+ │  PRIO   │ FLIP_Y  │ FLIP_X  │SOLIDO │ libre │    PALETA (0-7)      │
+ └─────────┴─────────┴─────────┴───────┴───────┴──────────────────────┘
 ```
 
 | Bits | Campo | Estado | Efecto |
 |------|-------|--------|--------|
-| 7 | `PRIO` | ❌ **no implementado** | Reservado |
-| 6 | `FLIP_Y` | ❌ **no implementado** | Reservado |
-| 5 | `FLIP_X` | ❌ **no implementado** | Reservado |
-| **4** | **`SOLIDO`** | ✅ **implementado** | **1** = celda sólida (colisión sprite↔tile) |
-| 3 | `PALETA` (alto) | ❌ **no implementado** | Libre |
-| 2 | `PALETA` (alto) | ❌ **no implementado** | Libre |
-| 1:0 | `PALETA` | ✅ **implementado** | **4 paletas** (0–3) |
+| 7 | `PRIO` | ✅ | **1** = los píxeles opacos de la celda tapan a **cualquier** sprite (aunque el sprite tenga `PRIO=0`) |
+| 6 | `FLIP_Y` | ✅ | Volteo vertical del tile |
+| 5 | `FLIP_X` | ✅ | Volteo horizontal del tile |
+| **4** | **`SOLIDO`** | ✅ | **1** = celda sólida (colisión sprite↔tile) |
+| 3 | — | libre | Escríbelo a 0 (reservado) |
+| 2:0 | `PALETA` | ✅ | **8 paletas** de fondo (0–7) |
 
-**Consecuencia práctica:** los flips y la prioridad por celda **no existen** en el
-hardware. Un tile del fondo no se puede voltear ni poner delante de los sprites.
-Los únicos valores útiles hoy son:
-
-| Valor | Efecto |
-|-------|--------|
-| `$00`–`$03` | Paleta 0–3, no sólido |
-| `$10`–`$13` | Paleta 0–3, **sólido** |
-
-Escribir bits 2, 3, 5, 6 o 7 no produce ningún efecto visible.
+- Los flips no afectan a la colisión (`SOLIDO` es por celda).
+- `FLIP_Y` se aplica al formar la dirección del patrón (fila `7 - y`) y `FLIP_X`
+  al extraer el píxel (bit `7 - x`). No cuestan ningún ciclo.
+- `PRIO` de celda **solo** gana donde el píxel del tile no es color 0: por los
+  huecos transparentes se sigue viendo el sprite.
 
 ### 2.0.1 Colisión sprite↔tile
 
@@ -119,22 +111,25 @@ El resultado global es el bit 5 de `$D803` (`SOLID_HIT`).
 ```
  1. Lee el índice de tile de la celda       → tilemap[celda]
  2. Lee el atributo de la celda             → atrib[celda]
- 3. Lee el patrón (2 planos)                → patrones[tile]
+ 3. Lee el patrón (2 planos)                → patrones[tile*8 + fila]
+                                              (fila = 7 - y si FLIP_Y)
  4. Por cada píxel:
+       bit    = x  (7 - x si FLIP_X)
        índice = (plano1_bit, plano0_bit)    → 0..3
-       color  = pal_bg[atrib.PALETA[1:0]][índice]
- 5. Mezcla con sprites según PRIO del SPRITE (no de la celda)
+       color  = pal_bg[atrib.PALETA[2:0]][índice]
+ 5. Mezcla con sprites: primero PRIO de CELDA (si índice ≠ 0, gana el fondo),
+    después PRIO del SPRITE
 ```
 
 ### 2.2 Variedad real
 
 | Factor | Valores | Origen |
 |--------|---------|--------|
-| Patrones | 40 (320 palabras) | Tileset en BSRAM |
-| Orientaciones | **1** | Sin flips de fondo |
-| Paletas | **4** | Campo `PALETA` (bits 1:0) |
+| Patrones | 256 | Tileset en BSRAM (`$20`–`$7F` = fuente) |
+| Orientaciones | **4** | `FLIP_X` × `FLIP_Y` |
+| Paletas | **8** | Campo `PALETA` (bits 2:0) |
 | Colores por paleta | 4 | 2bpp |
-| **Colores de celda** | **16** | |
+| **Colores de celda** | **32** | |
 
 Han de caber en **40 patrones**: `$20`–`$7F` los usa la fuente C64 y el resto
 queda para gráficos del juego. Por eso **el índice de tile no puede reservar
@@ -161,7 +156,7 @@ Dirección de un campo en el OAM (escritura indirecta): **`sprite * 5 + offset`*
    FLAGS
    bit 7     bit 6     bit 5   bit 4   bit 3   bit 2   bit 1   bit 0
  ┌─────────┬─────────┬───────┬───────┬───────┬───────┬───────┬───────┐
- │ FLIP_Y  │ FLIP_X  │  PRIO │SCALE2X│        PALETA (4 bits)          │
+ │ FLIP_Y  │ FLIP_X  │  PRIO │SCALE2X│PAL(2) │ X(8)  │   PALETA(1:0) │
  └─────────┴─────────┴───────┴───────┴───────┴───────┴───────┴───────┘
 ```
 
@@ -169,9 +164,14 @@ Dirección de un campo en el OAM (escritura indirecta): **`sprite * 5 + offset`*
 |-------|------|--------|--------|
 | `FLIP_Y` | 7 | ✅ | Volteo vertical |
 | `FLIP_X` | 6 | ✅ | Volteo horizontal |
-| `PRIO` | 5 | ✅ | **1** = sprite DETRÁS del fondo; 0 = delante |
+| `PRIO` | 5 | ✅ | **1** = sprite DETRÁS del fondo; 0 = delante (una celda con `PRIO` lo tapa siempre) |
 | `SCALE2X` | 4 | ✅ | **1** = sprite al doble (16×16 en pantalla) |
-| `PALETA` | 3:0 | ✅ (usa 1:0) | Paleta de sprite (4 disponibles) |
+| `PALETA(2)` | 3 | ✅ (Fase 20) | Bit alto de la paleta: paletas 4–7 |
+| `X(8)` | 2 | ✅ | Bit 8 de la coordenada X |
+| `PALETA(1:0)` | 1:0 | ✅ | Bits bajos de la paleta |
+
+> La paleta de sprite **no es contigua** en FLAGS: `paleta = bit3·4 + bits1:0`.
+> La librería cc65 lo resuelve con `VC_SPPAL_4..7` (`$08`–`$0B`) y `VC_SPR_PAL(n)`.
 
 ### 3.1 Convenciones de sprite (implementadas)
 
@@ -247,16 +247,19 @@ lee el bit 4 (`SOLIDO`) de su atributo. Si está a 1, activa `SOLID_HIT`.
 ### 4.1 Estructura
 
 ```
-Paletas: 32 entradas × 12 bits (RGB 4-4-4), en registros (escribibles por CPU)
-         = 48 bytes; no consume BSRAM
+Paletas: 64 entradas × 12 bits (RGB 4-4-4), en RAM distribuida (RAM16),
+         escribibles por CPU; no consume BSRAM
 
-  ├── Paletas de FONDO:  4 paletas × 4 colores = 16 entradas (pal_bg)
-  └── Paletas de SPRITE: 4 paletas × 4 colores = 16 entradas (pal_spr)
+  ├── Paletas de FONDO:  8 paletas × 4 colores = 32 entradas (pal_bg)
+  └── Paletas de SPRITE: 8 paletas × 4 colores = 32 entradas (pal_spr)
 ```
 
 > El CPU las reescribe por el puerto indirecto `$D813-$D815` (auto-incremento que
-> satura en 31).
-> Entrada = `paleta*4 + color` dentro de su banco (0-15 fondo, 16-31 sprite).
+> satura en 63).
+> Mapa de `PAL_PTR`: 0-15 fondo 0-3, 16-31 sprite 0-3, 32-47 fondo 4-7, 48-63 sprite 4-7
+> (bit 4 = banco, bit 5 = paletas altas). Dentro del banco, índice = `paleta*4 + color`.
+> Cada banco tiene un solo puerto de lectura; `BG_COLOR` (entrada 15) tiene además una
+> copia en un registro de 12 bits para el margen.
 
 ### 4.2 Bancos separados (decisión de diseño)
 
@@ -267,7 +270,7 @@ Paletas: 32 entradas × 12 bits (RGB 4-4-4), en registros (escribibles por CPU)
    afectar al fondo.
 2. **Reutilización:** un mismo patrón de sprite con distinta paleta da variedad
    sin gastar patrones ("enemigo azul / enemigo rojo").
-3. **Coste:** son registros, no BSRAM.
+3. **Coste:** son RAM16 (12 bloques para las 64 entradas), no BSRAM.
 
 ### 4.3 Color de fondo global
 
@@ -279,8 +282,8 @@ de un nivel entero cuesta dos escrituras (`$D813=15`, `$D814`, `$D815`). Ver man
 
 ### 4.3.1 Paletas de fondo actuales (IMPLEMENTADAS)
 
-La `PALETTE` de fondo tiene **4 paletas de 4 colores** (valores por defecto;
-reescribibles por CPU):
+La `PALETTE` de fondo tiene **8 paletas de 4 colores** (valores por defecto;
+reescribibles por CPU). Las 4-7 arrancan como **copia** de las 0-3:
 
 | Paleta | color0 | color1 | color2 | color3 |
 |--------|--------|--------|--------|--------|
@@ -292,7 +295,7 @@ reescribibles por CPU):
 La fuente se expande con el **color de trazo** que indique el registro `$D818`
 (`FONT_COLOR`), que **al arrancar vale 3**; así el color 3 de cada paleta define el
 color del texto. **El color 0 es siempre transparente** (en todas las paletas). El
-color de la celda se elige con los bits 1:0 de `attr_arr`.
+color de la celda se elige con los bits 2:0 de `attr_arr`.
 
 Detalle completo y paletas de sprite: manual `07-MANUAL-PROGRAMACION.md` §4.1-4.4.
 
@@ -301,9 +304,9 @@ Detalle completo y paletas de sprite: manual `07-MANUAL-PROGRAMACION.md` §4.1-4
 | Nivel | Colores |
 |-------|---------|
 | Por patrón (2bpp) | 4 |
-| Por celda (4 paletas de fondo) | 4 × 4 = 16 |
-| Sprites (4 paletas propias) | 4 × 4 = 16 |
-| **Simultáneos en pantalla** | **hasta 32** (16 fondo + 16 sprite) |
+| Por celda (8 paletas de fondo) | 8 × 4 = 32 |
+| Sprites (8 paletas propias) | 8 × 4 = 32 |
+| **Simultáneos en pantalla** | **hasta 64** (32 fondo + 32 sprite) |
 | Elegibles (color 12 bits) | 4.096 |
 
 Comparación: NES = 25, C64 = 16, Master System = 32.
