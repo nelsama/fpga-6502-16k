@@ -60,6 +60,7 @@ entity video_bus is
         vid_data     : out std_logic_vector(7 downto 0);
         vid_hi       : out std_logic;                 -- 1 = byte alto (plano 1)
         vid_spr      : out std_logic;                 -- 1 = area 11 es patron sprite (0=OAM)
+        vid_bank     : out std_logic;                 -- area 10: banco de patrones de fondo (tiles 256-511)
 
         -- Status de video (registro de LECTURA $D803)
         status_in    : in  std_logic_vector(7 downto 0);
@@ -474,6 +475,9 @@ begin
     --
     --   La direccion de VRAM son 11 bits (0..2047). El byte alto aporta los
     --   3 bits superiores (bits 10..8), el byte bajo los 8 inferiores.
+    --   bank   = addr_hi_reg(4): en el area 10 (patrones de fondo) elige el
+    --            banco: 0 = tiles 0-255, 1 = tiles 256-511 ($90/$B0).
+    --            En las demas areas se ignora.
     -- ========================================================================
     vid_we   <= write_pulse;
     vid_area <= addr_hi_reg(7 downto 6);
@@ -481,6 +485,7 @@ begin
     vid_data <= data_reg;
     vid_hi   <= addr_hi_reg(5);
     vid_spr  <= addr_hi_reg(3);   -- area 11: 1 = patron sprite, 0 = OAM
+    vid_bank <= addr_hi_reg(4);   -- area 10: banco de patrones de fondo
 
     -- ========================================================================
     -- Lectura del STATUS por el CPU (r_w=1)

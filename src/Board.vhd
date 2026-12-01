@@ -95,6 +95,7 @@ architecture arch of Board is
     signal vid_data  : std_logic_vector(7 downto 0);
     signal vid_hi    : std_logic;
     signal vid_spr   : std_logic;
+    signal vid_bank  : std_logic;
     signal vid_status      : std_logic_vector(7 downto 0);
     signal vid_clear_stats : std_logic;
     signal vid_cpu_data_out : std_logic_vector(7 downto 0);
@@ -324,6 +325,7 @@ begin
         vid_data    => vid_data,
         vid_hi      => vid_hi,
         vid_spr     => vid_spr,
+        vid_bank    => vid_bank,
         status_in    => vid_status,
         clear_stats  => vid_clear_stats,
         cpu_data_out => vid_cpu_data_out,
@@ -360,6 +362,7 @@ begin
         vid_data    => vid_data,
         vid_hi      => vid_hi,
         vid_spr     => vid_spr,
+        vid_bank    => vid_bank,
         status_out  => vid_status,
         clear_stats => vid_clear_stats,
 

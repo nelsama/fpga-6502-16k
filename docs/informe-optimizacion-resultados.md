@@ -260,3 +260,42 @@ Dos trampas del banco de pruebas, para no repetirlas:
   indefinido. Hay que escribir todos los patrones antes de comparar.
 
 **Pendiente:** probar en la placa con `examples/novedades` de la librería cc65.
+
+## 11. 512 tiles de fondo y 256 patrones de sprite
+
+- **Fondo:** `pat_arr` pasa de 2048×16 a 4096×16 (2 bancos). El banco de cada celda
+  es el **bit 3 del atributo** (el último que quedaba libre; se prefirió a una paleta
+  de 4 bits). Se aplica al formar `pat_addr`, en el mismo ciclo que `FLIP_Y`. Al
+  escribir, el banco es el **bit 4 de `$D801`** en el área `10` (`$90`/`$B0`), nueva
+  señal `vid_bank` de `video_bus`. La init y el setup solo escriben el banco 0.
+- **Sprites:** `spr_arr` pasa de 1024×16 a 2048×16; el TILE de la OAM (`oa_t`) de 7 a
+  8 bits y el line buffer de 19 a 20 bits. La dirección ya tenía los 11 bits en `$D801`.
+
+| Recurso | §10 (8+8 paletas) | 512 tiles + 256 sprites |
+|---|---:|---:|
+| Logic | 5306 | **5277 (62 %)** |
+| Register | 2743 | **2745** |
+| RAM16 | 51 | **51** |
+| CLS | 3541 (82 %) | **3522 (82 %)** |
+| BSRAM | 19 / 26 | **22 / 26** |
+| Fmax `pix` (27 MHz) | 36,0 | **37,0** |
+
+Sin slack negativo y sin latches. Las RAM16 no crecen (`oa_t` de 7 a 8 bits y
+`lb_pay` de 19 a 20 caben en los mismos bloques de 4 bits); la bajada de CLS es ruido
+del place & route.
+
+**Verificación (GHDL):**
+
+- **Compatibilidad** contra el core de HEAD (4+4 paletas, 256 tiles, 128 sprites),
+  con un programa "antiguo": atributos sin los bits 2/3/5/6/7, FLAGS sin el bit 3,
+  TILE sin el bit 7 y patrones de sprite 0-127. 0 diferencias en 1,6 millones de
+  ciclos con dos semillas. El core viejo usa su propia `video_vram` de HEAD.
+- **Metamórfica**, dos modos nuevos (1,2 millones de ciclos cada uno, 0 diferencias):
+  - banco: A con celdas `BANK1` y patrones escritos en el banco 1; B con las mismas
+    imágenes en el banco 0;
+  - sprites: A con TILE 128-255 y patrones en 1024-2047; B con TILE 0-127.
+  Los tres modos anteriores (flips, paletas, prioridad) siguen en 0 diferencias.
+- **Mutantes:** ignorar el banco al leer o al escribir, el bit 7 de TILE o el bit
+  alto de la dirección de patrón de sprite hace fallar su prueba.
+
+**Pendiente:** probar en la placa con `examples/bancos` de la librería cc65.

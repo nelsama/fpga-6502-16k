@@ -6,8 +6,8 @@
 --
 --   tilemap   : 2048 x 8   (2048 celdas) indice de patron por celda (mapa 64x32)
 --   attr      : 2048 x 8   (2048 celdas) atributo por celda (paleta, flips)
---   pattern   : 2048 x 16  (2048 usadas)  patrones de FONDO, 2bpp planar -> 256 tiles
---   spr_pat   : 1024 x 16  (128 patrones) patrones de SPRITE, 2bpp planar
+--   pattern   : 4096 x 16  (2 bancos)     patrones de FONDO, 2bpp planar -> 512 tiles
+--   spr_pat   : 2048 x 16  (256 patrones) patrones de SPRITE, 2bpp planar
 --
 --   El OAM (32 sprites x 5 bytes) NO esta aqui: se implementa en RAM16
 --   dentro de video_core, porque son solo 160 bytes y no justifican un bloque
@@ -19,16 +19,16 @@
 -- Presupuesto real:
 --   tilemap   : 1 bloque
 --   attr      : 1 bloque
---   pattern   : 2 bloques (ancho 16 bits)
---   spr_pat   : 1 bloque  (1024 x 16 = 16 Kbit, cabe en un BSRAM de 18 Kbit)
---   Total VRAM: 5 bloques BSRAM de 2 KB.
+--   pattern   : 4 bloques (4096 x 16 = 64 Kbit)
+--   spr_pat   : 2 bloques (2048 x 16 = 32 Kbit)
+--   Total VRAM: 8 bloques BSRAM de 2 KB.
 --
 -- FORMATO DE LOS PATRONES (2bpp planar, 16 bits por fila = "par de planos"):
 --   pat_data(15 downto 8) : plano 1 (bit 1 del color)
 --   pat_data(7  downto 0) : plano 0 (bit 0 del color)
 --   El bit 7 de cada byte es el pixel mas a la IZQUIERDA.
---   Fondo   : direccion = tile*8 + fila   (0..2047, 256 tiles)
---   Sprites : direccion = spr*8  + fila   (0..1023, 128 patrones)
+--   Fondo   : direccion = banco & (tile*8 + fila)  (0..4095, 2 bancos de 256 tiles)
+--   Sprites : direccion = spr*8  + fila             (0..2047, 256 patrones)
 --
 -- El puerto B tiene 1 ciclo de latencia (salida registrada), que es lo que
 -- espera el motor de video.
@@ -49,7 +49,7 @@ entity video_vram is
         wr_attr   : in  std_logic;                      -- 1 = escribir atributos
         wr_pat    : in  std_logic;                      -- 1 = escribir patrones de fondo
         wr_spr    : in  std_logic;                      -- 1 = escribir patrones de sprite
-        wr_addr   : in  std_logic_vector(10 downto 0);  -- 0..2047 (fondo) / 0..1023 (sprite)
+        wr_addr   : in  std_logic_vector(11 downto 0);  -- 0..4095 (fondo) / 0..2047 (resto)
         wr_data   : in  std_logic_vector(15 downto 0);
 
         -- ====================================================================
@@ -60,9 +60,9 @@ entity video_vram is
         tile_data_b : out std_logic_vector(7 downto 0);
         attr_addr_b : in  std_logic_vector(10 downto 0);
         attr_data_b : out std_logic_vector(7 downto 0);
-        pat_addr_b  : in  std_logic_vector(10 downto 0);
+        pat_addr_b  : in  std_logic_vector(11 downto 0); -- 0..4095
         pat_data_b  : out std_logic_vector(15 downto 0);
-        spr_addr_b  : in  std_logic_vector(9 downto 0);  -- 0..1023
+        spr_addr_b  : in  std_logic_vector(10 downto 0); -- 0..2047
         spr_data_b  : out std_logic_vector(15 downto 0);
 
         -- fuente ("segunda ROM"): lectura para el CPU/expansion
@@ -75,8 +75,8 @@ architecture rtl of video_vram is
 
     type tile_arr_t is array (0 to 2047) of std_logic_vector(7 downto 0);
     type attr_arr_t is array (0 to 2047) of std_logic_vector(7 downto 0);
-    type pat_arr_t  is array (0 to 2047) of std_logic_vector(15 downto 0);
-    type spr_arr_t  is array (0 to 1023) of std_logic_vector(15 downto 0);
+    type pat_arr_t  is array (0 to 4095) of std_logic_vector(15 downto 0);
+    type spr_arr_t  is array (0 to 2047) of std_logic_vector(15 downto 0);
 
     signal tile_arr : tile_arr_t;
     signal attr_arr : attr_arr_t;
@@ -101,16 +101,16 @@ begin
     begin
         if rising_edge(clk_a) then
             if wr_tile = '1' then
-                tile_arr(to_integer(unsigned(wr_addr))) <= wr_data(7 downto 0);
+                tile_arr(to_integer(unsigned(wr_addr(10 downto 0)))) <= wr_data(7 downto 0);
             end if;
             if wr_attr = '1' then
-                attr_arr(to_integer(unsigned(wr_addr))) <= wr_data(7 downto 0);
+                attr_arr(to_integer(unsigned(wr_addr(10 downto 0)))) <= wr_data(7 downto 0);
             end if;
             if wr_pat = '1' then
                 pat_arr(to_integer(unsigned(wr_addr))) <= wr_data;
             end if;
             if wr_spr = '1' then
-                spr_arr(to_integer(unsigned(wr_addr(9 downto 0)))) <= wr_data;
+                spr_arr(to_integer(unsigned(wr_addr(10 downto 0)))) <= wr_data;
             end if;
         end if;
     end process;

@@ -3,7 +3,7 @@
 Computador retro basado en el procesador **MOS 6502** implementado en una [**Sipeed Tang Nano 9K**](https://wiki.sipeed.com/hardware/en/tang/Tang-Nano-9K/Nano-9K.html) (Gowin GW1NR-9). Incluye CPU, memoria RAM/ROM expandida, puertos GPIO bidireccionales, comunicación I2C, SPI, UART, **chip de sonido SID 6581** y **salida de vídeo HDMI** (tiles + sprites, para juegos retro).
 
 > 🆕 **32 KB de RAM** (`$0000-$7FFF`) y 16 KB de ROM (`$8000-$BFFF`). La ROM incluida es el
-> **monitor v3.3.0**, que deja a los programas 30 KB seguidos (`$0800-$7FFF`) y lee la
+> **monitor v3.4.0**, que deja a los programas 30 KB seguidos (`$0800-$7FFF`) y lee la
 > SD en **FAT16/FAT32** (tarjetas formateadas en el PC).
 
 ### Novedades (noviembre de 2026)
@@ -18,16 +18,17 @@ Computador retro basado en el procesador **MOS 6502** implementado en una [**Sip
 | Restricciones de reloj (SDC) | vacías | relojes reales |
 | Salida HDMI | DVI (solo imagen) | **HDMI con audio** y sincronismos 480p estándar |
 | Paletas | 4 de fondo + 4 de sprite | **8 + 8** (`PAL_PTR` de 6 bits) |
-| Atributo de tile | paleta y sólido | **+ FLIP_X, FLIP_Y y PRIO de celda** |
+| Atributo de tile | paleta y sólido | **+ FLIP_X, FLIP_Y, PRIO de celda y banco de tiles** |
+| Patrones | 256 de fondo + 128 de sprite | **512 de fondo + 256 de sprite** |
 
 **Recursos de la FPGA:**
 
 | Recurso | Uso | Total |
 |---|---:|---:|
-| Lógica (LUT + ALU + RAM16) | 5306 (62 %) | 8640 |
-| Registros | 2743 (41 %) | 6771 |
-| CLS | 3541 (82 %) | 4320 |
-| BSRAM | 19 (73 %) | 26 |
+| Lógica (LUT + ALU + RAM16) | 5277 (62 %) | 8640 |
+| Registros | 2745 (41 %) | 6771 |
+| CLS | 3522 (82 %) | 4320 |
+| BSRAM | 22 (85 %) | 26 |
 | DSP | 2 | 10 |
 | PLL | 2 | 2 |
 
@@ -94,7 +95,7 @@ El CPU controla el motor de video (tiles + sprites, estilo NES/VIC-II) por un
 | Dirección | Registro | R/W | Descripción |
 |-----------|----------|-----|-------------|
 | `$D800` | `VID_ADDR_LO` | W | Byte bajo de la dirección de VRAM |
-| `$D801` | `VID_ADDR_HI` | W | Área (7:6) + pat_hi (5) + bit3 + dir alta (2:0) |
+| `$D801` | `VID_ADDR_HI` | W | Área (7:6) + pat_hi (5) + banco de tiles (4) + bit3 + dir alta (2:0) |
 | `$D802` | `VID_DATA` | W | Dato; al escribir **dispara** la escritura |
 | `$D803` | `STATUS` | R | VBLANK(7), OVERFLOW(6), SOLID_HIT(5), VIDEO_READY(4) |
 | `$D804/$D805` | `SCROLL_X` lo/hi | W | Scroll X (banda media) |
@@ -116,6 +117,7 @@ El CPU controla el motor de video (tiles + sprites, estilo NES/VIC-II) por un
 **Areas** (`$D801` bits 7:6): `00`=tilemap, `01`=atributos, `10`=patrones fondo,
 `11`=sprite/OAM (bit 3: `0`=OAM, `1`=patron de sprite).
 **pat_hi** (bit 5): `0`=plano 0, `1`=plano 1 (palabra de 16 bits).
+**Banco de tiles** (bit 4, solo en el área `10`): `0`=tiles 0-255 (`$80`/`$A0`), `1`=tiles 256-511 (`$90`/`$B0`).
 **Los patrones de sprite** usan `$C8` (plano 0) y `$E8` (plano 1).
 
 **Paletas escribibles** (`$D813-$D815`): 32 entradas de 12 bits (RGB444), 16 de fondo
@@ -351,7 +353,7 @@ El chip de sonido SID está mapeado en `$D400-$D41F`, igual que en el Commodore 
 
 ## 🖥️ Monitor (ROM)
 
-La ROM incluida es el **monitor v3.3.0** (UART a 115200 baudios). Memoria según su comando `I`:
+La ROM incluida es el **monitor v3.4.0** (UART a 115200 baudios). Memoria según su comando `I`:
 
 | Rango | Uso |
 |---|---|
@@ -525,10 +527,10 @@ El SID es mono: suena igual por los dos canales. Para monitores solo DVI, genér
 
 - **Capas:** margen (`BG_COLOR`) → fondo (tiles) → sprites (con prioridad).
 - **Fondo:** tilemap de **64×32 celdas** (mayor que la pantalla 40×30 → scroll),
-  256 patrones de 8×8 en **2bpp** (4 colores c/u), **8 paletas**, y por celda
+  **512 patrones** de 8×8 en **2bpp** (4 colores c/u, dos bancos de 256), **8 paletas**, y por celda
   **flips X/Y** y **prioridad sobre los sprites** (para pasar por detrás de columnas,
   puertas…).
-- **Sprites:** 32 en OAM (8×8), 128 patrones, **8 paletas**, con flips X/Y, prioridad, **escala 2×**,
+- **Sprites:** 32 en OAM (8×8), **256 patrones**, **8 paletas**, con flips X/Y, prioridad, **escala 2×**,
   **X de 9 bits** (0-511) y **transparencia entre sprites**. **Hasta 12 sprites por
   línea** (ver el manual §13).
 - **Scroll** horizontal y vertical sobre el mapa, con envoltura.
@@ -539,7 +541,7 @@ El SID es mono: suena igual por los dos canales. Para monitores solo DVI, genér
 - **Setup de hardware** (`$D816`): limpia toda la VRAM y re-expande la fuente de
   texto en ~184 µs, para cambiar de pantalla sin hacerlo celda a celda.
 - **Estados en STATUS** (`$D803`): VBLANK, SPRITE_OVERFLOW, SOLID_HIT, VIDEO_READY.
-- **Recursos:** 6 bloques BSRAM; el OAM y el line buffer están en RAM distribuida.
+- **Recursos:** 9 bloques BSRAM; el OAM y el line buffer están en RAM distribuida.
 
 > 📖 **Manual de programación (para juegos):** [`docs/07-MANUAL-PROGRAMACION.md`](docs/07-MANUAL-PROGRAMACION.md)
 > (el Apéndice B es la especificación exacta para el emulador)

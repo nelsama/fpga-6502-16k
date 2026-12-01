@@ -71,16 +71,17 @@ Cada fila se descompone en un byte de cada plano. El patrón completo son
 
 **Un byte por celda** del tilemap (40×30 = 1.200 bytes).
 
-> 🆕 **Desde la Fase 20** el RTL usa 7 de los 8 bits: paleta de 3 bits (8 paletas
-> de fondo), flips X/Y y prioridad por celda. Solo el bit 3 sigue libre. Un
-> programa antiguo, que deja a 0 los bits nuevos, se ve exactamente igual.
+> 🆕 **Desde la Fase 20** el RTL usa los 8 bits: paleta de 3 bits (8 paletas de
+> fondo), banco de tiles (512 tiles), flips X/Y y prioridad por celda. No queda
+> ningún bit libre. Un programa antiguo, que deja a 0 los bits nuevos, se ve
+> exactamente igual.
 
 ### 2.0 Estado real (implementado)
 
 ```
    bit 7     bit 6     bit 5     bit 4   bit 3   bit 2   bit 1  bit 0
  ┌─────────┬─────────┬─────────┬───────┬───────┬──────────────────────┐
- │  PRIO   │ FLIP_Y  │ FLIP_X  │SOLIDO │ libre │    PALETA (0-7)      │
+ │  PRIO   │ FLIP_Y  │ FLIP_X  │SOLIDO │ BANK1 │    PALETA (0-7)      │
  └─────────┴─────────┴─────────┴───────┴───────┴──────────────────────┘
 ```
 
@@ -90,10 +91,12 @@ Cada fila se descompone en un byte de cada plano. El patrón completo son
 | 6 | `FLIP_Y` | ✅ | Volteo vertical del tile |
 | 5 | `FLIP_X` | ✅ | Volteo horizontal del tile |
 | **4** | **`SOLIDO`** | ✅ | **1** = celda sólida (colisión sprite↔tile) |
-| 3 | — | libre | Escríbelo a 0 (reservado) |
+| 3 | `BANK1` | ✅ | Banco de tiles: **0** = tiles 0–255, **1** = tiles 256–511 (noveno bit del índice de tile) |
 | 2:0 | `PALETA` | ✅ | **8 paletas** de fondo (0–7) |
 
-- Los flips no afectan a la colisión (`SOLIDO` es por celda).
+- Los flips y el banco no afectan a la colisión (`SOLIDO` es por celda).
+- El banco 1 está entero libre para gráficos: la fuente está en el banco 0
+  (`$20`–`$7F`) y el setup (`$D816`) no toca el banco 1.
 - `FLIP_Y` se aplica al formar la dirección del patrón (fila `7 - y`) y `FLIP_X`
   al extraer el píxel (bit `7 - x`). No cuestan ningún ciclo.
 - `PRIO` de celda **solo** gana donde el píxel del tile no es color 0: por los
@@ -111,7 +114,7 @@ El resultado global es el bit 5 de `$D803` (`SOLID_HIT`).
 ```
  1. Lee el índice de tile de la celda       → tilemap[celda]
  2. Lee el atributo de la celda             → atrib[celda]
- 3. Lee el patrón (2 planos)                → patrones[tile*8 + fila]
+ 3. Lee el patrón (2 planos)                → patrones[BANK1 : tile*8 + fila]
                                               (fila = 7 - y si FLIP_Y)
  4. Por cada píxel:
        bit    = x  (7 - x si FLIP_X)
@@ -125,15 +128,14 @@ El resultado global es el bit 5 de `$D803` (`SOLID_HIT`).
 
 | Factor | Valores | Origen |
 |--------|---------|--------|
-| Patrones | 256 | Tileset en BSRAM (`$20`–`$7F` = fuente) |
+| Patrones | **512** (2 bancos de 256) | Tileset en BSRAM (`$20`–`$7F` del banco 0 = fuente) |
 | Orientaciones | **4** | `FLIP_X` × `FLIP_Y` |
 | Paletas | **8** | Campo `PALETA` (bits 2:0) |
 | Colores por paleta | 4 | 2bpp |
 | **Colores de celda** | **32** | |
 
-Han de caber en **40 patrones**: `$20`–`$7F` los usa la fuente C64 y el resto
-queda para gráficos del juego. Por eso **el índice de tile no puede reservar
-bits** para otros fines (ver informes de optimización).
+Quedan **416 patrones** para gráficos: 160 en el banco 0 (`$00`–`$1F` y `$80`–`$FF`)
+y los 256 del banco 1.
 
 ---
 
@@ -145,7 +147,7 @@ OAM de **32 entradas** × **5 bytes**, en **RAM distribuida RAM16** (no BSRAM):
 |--------|-------|-------------|
 | +0 | `X` | Coordenada X (0–255) |
 | +1 | `Y` | Coordenada Y (0–255); **Y >= 248 = sprite deshabilitado** |
-| +2 | `TILE` | Índice de patrón de sprite (0–127; bit 7 ignorado) |
+| +2 | `TILE` | Índice de patrón de sprite (0–255) |
 | +3 | `FLAGS` | Ver abajo |
 | +4 | `COLL_POINT` | Punto de colisión sprite↔tile (dx, dy) — ver §3.3 |
 
@@ -181,7 +183,7 @@ Dirección de un campo en el OAM (escritura indirecta): **`sprite * 5 + offset`*
 | Tamaño base | **8×8** (un patrón) |
 | Objeto grande | 16×16 = **4 sprites de 8×8** en rejilla 2×2 |
 | Objeto a 2× | 16×16 = 4 sprites con `SCALE2X`, separados **+16** px |
-| Patrones | 128 disponibles (banco `spr_arr`, 1024×16 = 1 bloque BSRAM) |
+| Patrones | 256 disponibles (banco `spr_arr`, 2048×16 = 2 bloques BSRAM) |
 | Sprites en pantalla | 32 en OAM; **12 por línea** (line buffer) |
 | Prioridad | Gana el sprite **opaco** de menor índice; después se aplica **su** `PRIO` frente al fondo |
 | Transparencia entre sprites | **Sí**: donde el de delante es color 0 se ve el de detrás |
@@ -475,10 +477,10 @@ Arreglos BSRAM direccionados por separado. La VRAM son **6 bloques**:
 |---------|--------------------|-------------------|-------|
 | Tilemap | 2048×8 | 2048 (64×32) | 1 |
 | Atributos | 2048×8 | 2048 (64×32) | 1 |
-| Patrones de fondo | 2048×16 | 2048 (tiles 0..255) | 2 |
-| Patrones de sprite | 1024×16 | 1024 (128×8) | 1 |
+| Patrones de fondo | 4096×16 | 4096 (2 bancos de 256 tiles) | 4 |
+| Patrones de sprite | 2048×16 | 2048 (256×8) | 2 |
 | **Fuente (`font_arr`)** | **2048×9** | **768 (96×8), 1bpp** | **1** |
-| **Total** | | | **6** |
+| **Total** | | | **9** |
 
 > El **OAM NO está en BSRAM**: son 32 sprites × 5 bytes en RAM distribuida (RAM16).
 
@@ -528,8 +530,8 @@ spr_addr  = sprite_pat * 8 + fila          (0..1023)   -> patrón de SPRITE (16 
 oam_byte = sprite * 5 + campo              (0..159)    -> X, Y, TILE, FLAGS, COLL_POINT
 ```
 
-> **Banco de sprites:** 1024 palabras = **128 patrones** (0..127), banco aparte del de
-> fondo. El campo TILE del OAM usa 7 bits (0..127); el bit 7 se ignora.
+> **Banco de sprites:** 2048 palabras = **256 patrones** (0..255), banco aparte del de
+> fondo. El campo TILE del OAM usa los 8 bits (0..255).
 
 > **Ojo con el mundo vacío:** al ser el mapa más grande que la pantalla, el
 > software debe **rellenar todas las celdas** (64×32) que pueda alcanzar el scroll.
