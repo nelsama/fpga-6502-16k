@@ -359,6 +359,7 @@ Registros de interrupción y colisión (Fase 23, manual §10.5 y §11.4):
 | `$D81F` | `IRQ_LINE` | W | Línea lógica de la IRQ de línea (240-255 = nunca) |
 | `$D820` | `IRQ_STAT` | R/W | Pendientes (bit 0 VBLANK, bit 1 línea); escribir 1 borra |
 | `$D821–$D824` | `SPR_COLL` | R | Máscara de colisión sprite↔sprite del frame anterior (bit *n* = sprite *n*) |
+| `$D825` | `FADE` | W | Fundido (Fase 24, manual §4.6): bits 3:0 nivel, bit 4 a blanco |
 
 ### 5.3 Registros de split de raster (Fase 8, IMPLEMENTADOS)
 

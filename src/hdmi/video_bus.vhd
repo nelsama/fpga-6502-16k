@@ -160,7 +160,13 @@ entity video_bus is
         -- COLISION SPRITE <-> SPRITE (Fase 23)
         --   $D821-$D824 SPR_COLL (R): mascara de 32 bits del frame anterior
         --   ($D821 = sprites 0-7 ... $D824 = sprites 24-31; bit = sprite & 7).
-        spr_coll_in    : in  std_logic_vector(31 downto 0) := (others => '0')
+        spr_coll_in    : in  std_logic_vector(31 downto 0) := (others => '0');
+
+        -- FUNDIDO (Fase 24)
+        --   $D825 FADE (W): bits 3:0 = nivel (0 = normal, 15 = negro o blanco),
+        --   bit 4 = 1 fundido a blanco. Al arrancar y tras el reset, 0. El core
+        --   lo sincroniza y lo aplica en el siguiente VBLANK.
+        fade_out       : out std_logic_vector(4 downto 0)
     );
 end entity;
 
@@ -249,6 +255,7 @@ architecture rtl of video_bus is
     -- clk_sys + cruce por toggle; LS_CTRL es estable y va directo (el core lo
     -- sincroniza con 2FF, igual que el scroll).
     signal ls_ctrl_r   : std_logic_vector(1 downto 0) := (others => '0');
+    signal fade_r      : std_logic_vector(4 downto 0) := (others => '0');  -- $D825
     signal ls_line_r   : std_logic_vector(7 downto 0) := (others => '0');
     signal ls_lo_r     : std_logic_vector(7 downto 0) := (others => '0');
     signal ls_addr_s   : std_logic_vector(8 downto 0) := (others => '0');  -- latcheado
@@ -313,6 +320,7 @@ begin
                 b3y_lo_r <= (others => '0');
                 b3y_hi_r <= (others => '0');
                 ls_ctrl_r <= (others => '0');   -- tabla por linea apagada
+                fade_r    <= (others => '0');   -- imagen normal
             elsif cpu_rw = '0' then
                 if cpu_addr = x"D804" then
                     sc_x_lo_r <= cpu_data_in;
@@ -348,6 +356,8 @@ begin
                     font_color_r <= cpu_data_in(1 downto 0);
                 elsif cpu_addr = x"D819" then
                     ls_ctrl_r <= cpu_data_in(1 downto 0);
+                elsif cpu_addr = x"D825" then
+                    fade_r <= cpu_data_in(4 downto 0);
                 end if;
             end if;
         end if;
@@ -371,6 +381,9 @@ begin
 
     -- Tabla de scroll por linea: control ($D819)
     ls_ctrl_out <= ls_ctrl_r;
+
+    -- Fundido ($D825)
+    fade_out <= fade_r;
 
     -- ========================================================================
     -- Captura de la escritura del CPU en clk_sys

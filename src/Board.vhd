@@ -134,6 +134,7 @@ architecture arch of Board is
     signal vid_line_match : std_logic;
     signal vid_irq        : std_logic;
     signal vid_spr_coll   : std_logic_vector(31 downto 0);
+    signal vid_fade       : std_logic_vector(4 downto 0);
 
     -- Generador de reloj 1 MHz para SID
     signal clk_1mhz         : std_logic := '0';
@@ -381,7 +382,8 @@ begin
         irq_line_out => vid_irq_line,
         line_match_in => vid_line_match,
         vid_irq      => vid_irq,
-        spr_coll_in  => vid_spr_coll
+        spr_coll_in  => vid_spr_coll,
+        fade_out     => vid_fade
     );
 
     video_core_inst : entity work.video_core
@@ -433,6 +435,7 @@ begin
         irq_line    => vid_irq_line,
         line_match  => vid_line_match,
         spr_coll    => vid_spr_coll,
+        fade_in     => vid_fade,
 
         tmds_c0_p => hdmi_tmds_c0_p_out,
         tmds_c0_n => hdmi_tmds_c0_n_out,

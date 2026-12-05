@@ -152,6 +152,13 @@ entity video_core is
         --              en el mismo punto) en el frame anterior. Se actualiza al
         --              empezar el VBLANK y queda estable todo el frame.
         spr_coll    : out std_logic_vector(31 downto 0);
+        -- FUNDIDO (Fase 24, registro $D825 en video_bus). Valor estable.
+        --   fade(3:0) = nivel N (0 = imagen normal, 15 = todo negro o blanco)
+        --   fade(4)   = 0 fundido a negro, 1 fundido a blanco
+        --   Cada componente c (0-15) de la imagen final sale como
+        --   round(c*(15-N)/15) (a negro) o 15 - round((15-c)*(15-N)/15) (a
+        --   blanco). Un cambio se aplica en el siguiente VBLANK.
+        fade_in     : in  std_logic_vector(4 downto 0) := "00000";
 
         tmds_c0_p   : out std_logic;
         tmds_c0_n   : out std_logic;
@@ -230,6 +237,10 @@ architecture rtl of video_core is
     -- POSICION LOGICA (combinacional, calculada de h_cnt/v_cnt)
     -- ========================================================================
     signal x0_log : unsigned(8 downto 0) := (others => '0');
+    -- x0_spr: el mismo valor que x0_log, pero REGISTRADO (se calcula con el
+    -- h_cnt del ciclo siguiente). Lo usa el selector de sprites (lb_hit), que
+    -- era el camino critico del reloj de pixel (Fase 24).
+    signal x0_spr : unsigned(8 downto 0) := (others => '0');
     signal y0_log : unsigned(8 downto 0) := (others => '0');
     signal x0_world : unsigned(10 downto 0) := (others => '0');
     signal y0_world : unsigned(10 downto 0) := (others => '0');
@@ -501,6 +512,25 @@ architecture rtl of video_core is
     -- IRQ de linea (Fase 23)
     signal irq_line_r   : unsigned(7 downto 0) := (others => '1');
     signal line_match_r : std_logic := '0';
+    -- Fundido (Fase 24)
+    type ftab_t is array (0 to 15) of unsigned(3 downto 0);
+    function ftab_ident return ftab_t is
+        variable t : ftab_t;
+    begin
+        for i in 0 to 15 loop t(i) := to_unsigned(i, 4); end loop;
+        return t;
+    end function;
+    signal ftab     : ftab_t := ftab_ident;            -- componente -> componente
+    signal fade_s1  : std_logic_vector(4 downto 0) := (others => '0');
+    signal fade_s2  : std_logic_vector(4 downto 0) := (others => '0');
+    signal fade_cur : std_logic_vector(4 downto 0) := (others => '0');
+    signal fbusy    : std_logic := '0';
+    signal fidx     : unsigned(3 downto 0) := (others => '0');
+    signal facc     : unsigned(7 downto 0) := (others => '0');   -- c * k
+    signal rgb_d    : std_logic_vector(11 downto 0) := (others => '0');
+    signal rgb_f    : std_logic_vector(11 downto 0) := (others => '0');
+    signal hs3, vs3, de3, hs4, vs4, de4 : std_logic := '1';
+    signal h_tx1, h_tx2, v_tx1, v_tx2   : unsigned(9 downto 0) := (others => '0');
 
     -- Indicador de "line buffer listo": se pone a 1 cuando el barrido del OAM
     -- ha terminado (oam_scan >= 32). Mientras esta a 0, la Fase 2 NO debe leer
@@ -742,6 +772,30 @@ begin
             y0_log <= to_unsigned(239, 9);
         else
             y0_log <= to_unsigned(yi, 9);
+        end if;
+    end process;
+
+    -- x0_spr = x0_log del ciclo siguiente, calculado con el h_cnt que viene
+    --   (mismo reset y misma vuelta que el contador). Igual a x0_log en cada
+    --   ciclo, sin la resta y las comparaciones en el camino de lb_hit.
+    process (clk_pixel)
+        variable hn : unsigned(9 downto 0);
+        variable xi : integer;
+    begin
+        if rising_edge(clk_pixel) then
+            if rst_n = '0' or h_cnt = H_TOTAL - 1 then
+                hn := (others => '0');
+            else
+                hn := h_cnt + 1;
+            end if;
+            xi := to_integer(hn(9 downto 1));
+            if xi <= 20 then
+                x0_spr <= (others => '0');
+            elsif xi >= 340 then
+                x0_spr <= to_unsigned(319, 9);
+            else
+                x0_spr <= to_unsigned(xi - 20, 9);
+            end if;
         end if;
     end process;
 
@@ -1556,12 +1610,12 @@ begin
     --   Los comparadores dan el indice; el resto de datos sale de RAM16.
     --   lb_hit(i) = el hueco i tiene un pixel opaco en x0_log. Lo usan la
     --   seleccion (aqui) y la colision sprite<->sprite (Fase 23).
-    process (x0_log, lb_x, lb_scale, lb_n, lb_ready, lb_op)
+    process (x0_spr, lb_x, lb_scale, lb_n, lb_ready, lb_op)
         variable d : unsigned(9 downto 0);
         variable p : unsigned(2 downto 0);
     begin
         for i in 0 to NSL-1 loop
-            d := resize(x0_log, 10) - resize(lb_x(i), 10);
+            d := resize(x0_spr, 10) - resize(lb_x(i), 10);
             if lb_scale(i) = '1' then p := d(3 downto 1); else p := d(2 downto 0); end if;
             if lb_ready = '1' and i < to_integer(lb_n) and d(9 downto 4) = 0
                and (lb_scale(i) = '1' or d(3) = '0')
@@ -1817,9 +1871,69 @@ begin
              spr_rgb    when spr_active = '1' else
              bg_color;
 
-    rgb24 <= rgb12(11 downto 8) & rgb12(11 downto 8) &
-             rgb12(7  downto 4) & rgb12(7  downto 4) &
-             rgb12(3  downto 0) & rgb12(3  downto 0);
+    -- ========================================================================
+    -- FUNDIDO (Fase 24)
+    --   ftab: 16 entradas, el valor de salida de cada componente (0-15). Se
+    --   recalcula en 16 ciclos cuando fade_in cambia, solo durante el VBLANK
+    --   (lineas 480-523): el frame visible nunca mezcla dos niveles.
+    --   facc = c * k (k = 15 - N) se acumula sumando k; la division entre 15
+    --   con redondeo es exacta para c, k en 0..15: (c*k*17 + 136) >> 8.
+    --   A blanco: salida(15-c) = 15 - round(c*k/15).
+    -- ========================================================================
+    process (clk_pixel)
+        variable k : unsigned(3 downto 0);
+        variable p : unsigned(11 downto 0);
+        variable y : unsigned(3 downto 0);
+    begin
+        if rising_edge(clk_pixel) then
+            fade_s1 <= fade_in;
+            fade_s2 <= fade_s1;
+            if fbusy = '0' then
+                if v_cnt >= V_VISIBLE and v_cnt < V_TOTAL - 1 and fade_s2 /= fade_cur then
+                    fade_cur <= fade_s2;
+                    fbusy <= '1';
+                    fidx  <= (others => '0');
+                    facc  <= (others => '0');
+                end if;
+            else
+                k := 15 - unsigned(fade_cur(3 downto 0));
+                p := resize(facc, 12) + shift_left(resize(facc, 12), 4) + 136;
+                y := p(11 downto 8);
+                if fade_cur(4) = '1' then
+                    ftab(to_integer(15 - fidx)) <= 15 - y;
+                else
+                    ftab(to_integer(fidx)) <= y;
+                end if;
+                facc <= facc + k;
+                fidx <= fidx + 1;
+                if fidx = 15 then
+                    fbusy <= '0';
+                end if;
+            end if;
+        end if;
+    end process;
+
+    -- Salida: rgb12 -> registro -> tabla -> registro -> TMDS. Dos ciclos mas
+    --   que antes, asi que las sincronias y los contadores que van a hdmi_tx se
+    --   retrasan igual. El registro de rgb12 ademas corta el camino que iba del
+    --   mux de color hasta el codificador TMDS.
+    process (clk_pixel)
+    begin
+        if rising_edge(clk_pixel) then
+            rgb_d <= rgb12;
+            rgb_f <= std_logic_vector(ftab(to_integer(unsigned(rgb_d(11 downto 8))))) &
+                     std_logic_vector(ftab(to_integer(unsigned(rgb_d(7 downto 4))))) &
+                     std_logic_vector(ftab(to_integer(unsigned(rgb_d(3 downto 0)))));
+            hs3 <= hs2;  vs3 <= vs2;  de3 <= de2;
+            hs4 <= hs3;  vs4 <= vs3;  de4 <= de3;
+            h_tx1 <= h_cnt;  h_tx2 <= h_tx1;
+            v_tx1 <= v_cnt;  v_tx2 <= v_tx1;
+        end if;
+    end process;
+
+    rgb24 <= rgb_f(11 downto 8) & rgb_f(11 downto 8) &
+             rgb_f(7  downto 4) & rgb_f(7  downto 4) &
+             rgb_f(3  downto 0) & rgb_f(3  downto 0);
 
     -- ========================================================================
     -- TRANSMISOR TMDS
@@ -1828,11 +1942,11 @@ begin
         generic map (FULL => HDMI_FULL)
         port map (
             clk       => clk_pixel,
-            h_cnt     => h_cnt,
-            v_cnt     => v_cnt,
-            hs        => hs2,
-            vs        => vs2,
-            de        => de2,
+            h_cnt     => h_tx2,
+            v_cnt     => v_tx2,
+            hs        => hs4,
+            vs        => vs4,
+            de        => de4,
             rgb       => rgb24,
             audio_req => audio_req,
             audio     => audio_in,

@@ -3,7 +3,7 @@
 Computador retro basado en el procesador **MOS 6502** implementado en una [**Sipeed Tang Nano 9K**](https://wiki.sipeed.com/hardware/en/tang/Tang-Nano-9K/Nano-9K.html) (Gowin GW1NR-9). Incluye CPU, memoria RAM/ROM expandida, puertos GPIO bidireccionales, comunicación I2C, SPI, UART, **chip de sonido SID 6581** y **salida de vídeo HDMI** (tiles + sprites, para juegos retro).
 
 > 🆕 **32 KB de RAM** (`$0000-$7FFF`) y 16 KB de ROM (`$8000-$BFFF`). La ROM incluida es el
-> **monitor v3.6.0**, que deja a los programas 30 KB seguidos (`$0800-$7FFF`) y lee la
+> **monitor v3.6.1**, que deja a los programas 30 KB seguidos (`$0800-$7FFF`) y lee la
 > SD en **FAT16/FAT32** (tarjetas formateadas en el PC).
 
 ### Novedades (noviembre-diciembre de 2026)
@@ -25,14 +25,15 @@ Computador retro basado en el procesador **MOS 6502** implementado en una [**Sip
 | Interrupciones de vídeo | no | **IRQ de VBLANK y de línea** (`$D81E`-`$D820`) |
 | Colisión sprite↔sprite | por software | **por hardware, píxel a píxel** (`$D821`-`$D824`) |
 | Multiplicar y dividir | por software | **multiplicador/divisor 16 bits** (`$C050`-`$C05F`) |
+| Fundido de pantalla | reescribiendo paletas | **fundido a negro o a blanco por hardware** (`$D825`) |
 
 **Recursos de la FPGA:**
 
 | Recurso | Uso | Total |
 |---|---:|---:|
-| Lógica (LUT + ALU + RAM16) | 6054 (71 %) | 8640 |
-| Registros | 3204 (48 %) | 6771 |
-| CLS | 3804 (89 %) | 4320 |
+| Lógica (LUT + ALU + RAM16) | 6141 (72 %) | 8640 |
+| Registros | 3316 (49 %) | 6771 |
+| CLS | 3815 (89 %) | 4320 |
 | BSRAM | 24 (93 %) | 26 |
 | DSP | 2,5 | 10 |
 | PLL | 2 | 2 |
@@ -41,7 +42,7 @@ Los programas anteriores funcionan sin cambios en los registros. Cambia lo que s
 los sprites 13.º a 16.º de una línea y los huecos de un sprite dejan ver el de detrás. Además,
 `OVERFLOW` (`$D803` bit 6) se activa al llegar a 16 sprites en una línea. La tabla por línea
 arranca apagada y la OAM sombra solo se copia si se escribe `$D81D`. Las IRQ de vídeo arrancan
-apagadas: un programa que no las activa no nota ningún cambio.
+apagadas y el fundido en 0: un programa que no los usa no nota ningún cambio.
 
 ## 🏗️ Arquitectura del Sistema
 
@@ -92,7 +93,7 @@ apagadas: un programa que no las activa no nota ningún cambio.
 | `$C040 - $C047` | 8 bytes | **SPI Master** (SD Card) |
 | `$C050 - $C05F` | 16 bytes | **Multiplicador/divisor** (16×16 → 32, 16/16 con resto) |
 | `$D400 - $D41F` | 32 bytes | **SID 6581** (compatible C64) |
-| `$D800 - $D824` | 37 bytes | **Vídeo** (VRAM indirecta + registros + tabla por línea + commit de la OAM + IRQ + colisión) |
+| `$D800 - $D825` | 38 bytes | **Vídeo** (VRAM indirecta + registros + tabla por línea + commit de la OAM + IRQ + colisión + fundido) |
 | `$D900 - $D99F` | 160 bytes | **OAM sombra** (lectura y escritura) |
 | `$FFFA - $FFFF` | 6 bytes | **Vectores** (mapeados a ROM $BFFA-$BFFF) |
 
@@ -131,6 +132,7 @@ El CPU controla el motor de video (tiles + sprites, estilo NES/VIC-II) por un
 | `$D81F` | `IRQ_LINE` | W | Línea lógica (0-239) de la IRQ de línea; 240-255 = nunca |
 | `$D820` | `IRQ_STAT` | R/W | Pendientes: bit0 = VBLANK, bit1 = línea; escribir 1 borra el bit |
 | `$D821-$D824` | `SPR_COLL` | R | Sprites que tocaron a otro en el frame anterior (bit *n* = sprite *n*) |
+| `$D825` | `FADE` | W | Fundido: bits 3:0 = nivel (0 normal, 15 negro o blanco), bit 4 = a blanco |
 | `$D900-$D99F` | `OAM_SHADOW` | R/W | OAM sombra: 160 bytes (32 sprites × 5), mismo formato que la OAM; se lee y se escribe como RAM |
 
 **Areas** (`$D801` bits 7:6): `00`=tilemap, `01`=atributos, `10`=patrones fondo,
@@ -389,7 +391,7 @@ El chip de sonido SID está mapeado en `$D400-$D41F`, igual que en el Commodore 
 
 ## 🖥️ Monitor (ROM)
 
-La ROM incluida es el **monitor v3.6.0** (UART a 115200 baudios). Memoria según su comando `I`:
+La ROM incluida es el **monitor v3.6.1** (UART a 115200 baudios). Memoria según su comando `I`:
 
 | Rango | Uso |
 |---|---|
@@ -584,6 +586,8 @@ El SID es mono: suena igual por los dos canales. Para monitores solo DVI, genér
   sprites que tocaron a otro (`$D821`-`$D824`) y `SPR_HIT` en `STATUS`.
 - **IRQ de vídeo**: al empezar el VBLANK y/o en una línea elegida (`$D81E`-`$D820`).
   El monitor (v3.6.0) reenvía la IRQ por un vector en RAM (`$077E`).
+- **Fundido por hardware** (`$D825`): 16 niveles a negro o a blanco sobre toda la imagen,
+  sin tocar las paletas; cambia en el VBLANK.
 - **Setup de hardware** (`$D816`): limpia toda la VRAM y re-expande la fuente de
   texto en ~184 µs, para cambiar de pantalla sin hacerlo celda a celda.
 - **Estados en STATUS** (`$D803`): VBLANK, SPRITE_OVERFLOW, SOLID_HIT, VIDEO_READY, SPR_HIT.

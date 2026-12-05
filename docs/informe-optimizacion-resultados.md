@@ -436,3 +436,55 @@ error, `vc_spr_hit` de los sprites 0-9 correcto, `vc_wait_frame` cuenta 120 fram
 120 IRQ de VBLANK y 121 IRQ de línea, y un bucle de ~25 ms da 2 frames. 500
 multiplicaciones + divisiones: 29 frames con las rutinas de cc65, 8 con el hardware
 (incluye el bucle y el generador aleatorio). Al salir, el monitor sigue respondiendo.
+
+## 14. Fundido a negro o a blanco (Fase 24)
+
+`$D825` (en `video_bus`): nivel de 4 bits y bit de "a blanco". En `video_core`:
+
+- **Tabla de 16 entradas** (`ftab`, componente → componente). Cuando el registro
+  sincronizado cambia, se recalcula en 16 ciclos de `clk_pixel`, **sólo en las líneas
+  480-523**: el frame visible nunca mezcla niveles. Sin multiplicador: `facc` acumula
+  `c·k` sumando `k = 15 - N`, y `(c·k·17 + 136) >> 8` da `round(c·k/15)` exacto para
+  c, k en 0..15 (comprobado en los 256 casos). A blanco se rellena la tabla al revés:
+  `ftab(15-c) = 15 - y(c)`.
+- **Salida:** `rgb12` → registro → tabla (R, G, B) → registro → TMDS. `hs/vs/de` y los
+  contadores que van a `hdmi_tx` se retrasan los mismos 2 ciclos. Antes, el mux de color
+  iba sin registro hasta el codificador TMDS.
+
+**Camino crítico.** La primera compilación dejó `pix` en 27,17 MHz (necesita 27). El
+peor camino no era el fundido sino el selector de sprites: `h_cnt` → `x0_log` (resta y
+comparaciones) → `lb_hit` → `lb_pick_*`. Con el chip al 89 % de CLS, el place & route lo
+ubicó peor que en la Fase 23 (29,2 MHz). Arreglo: `x0_spr`, el mismo valor que `x0_log`
+pero calculado en un registro con el `h_cnt` del ciclo siguiente (mismo reset y misma
+vuelta), y `lb_hit` usa `x0_spr`. Resultado: **`pix` 36,45 MHz** con 18 niveles.
+
+| Recurso | Fase 23 | Fase 24 |
+|---|---:|---:|
+| Logic | 6054 (71 %) | **6141 (72 %)** |
+| Register | 3204 (48 %) | **3316 (49 %)** |
+| CLS | 3804 (89 %) | **3815 (89 %)** |
+| BSRAM | 24 / 26 | 24 / 26 |
+| DSP | 2,5 | 2,5 |
+
+Sin slack negativo. Fmax: `pix` 36,45 MHz (27), `cpuclk` 26,8 MHz (3,375), `sysclk`
+18,0 MHz (6,75).
+
+**Verificación (GHDL)**, core de HEAD (Fase 23) contra el nuevo con los mismos estímulos
+aleatorios (VRAM, OAM, paletas, scroll, bandas, setup; 32 sprites):
+
+- **`FADE` = 0**, 2 semillas de 1 millón de ciclos: la salida TMDS nueva es la vieja
+  retrasada 2 ciclos, sin ninguna diferencia en imagen, sincronías, `STATUS` ni
+  `audio_req`. Las únicas diferencias (≈ 510 ciclos por semilla) están en la isla de
+  datos: las muestras de audio se toman con un contador libre y los paquetes se deciden
+  con `h_cnt`, que ahora llega 2 ciclos más tarde, así que una muestra que cae en esa
+  ventana sale en la isla de la línea siguiente (32 µs, inaudible).
+- **`FADE` al azar** (a negro y a blanco, cambiado en mitad del frame), 2 semillas de 3
+  millones de ciclos: 4,35 millones de píxeles fundidos, todos iguales a la fórmula
+  aplicada al píxel viejo, con el nivel tomado en el VBLANK anterior.
+
+**Monitor v3.6.1:** `irq_reset` (arranque y vuelta de un programa) escribe también
+`$D825 = 0`, para que un juego que termina en negro no deje la pantalla apagada.
+
+**Probado en la placa** (2026-12-05): `examples/fade` de la librería (fundido a negro y a
+blanco con 16 bolas moviéndose sin parar, 60 frames por segundo) se ve bien, y
+`examples/irqmath` da lo mismo que en la Fase 23.
