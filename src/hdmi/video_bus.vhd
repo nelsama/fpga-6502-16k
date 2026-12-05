@@ -116,7 +116,34 @@ entity video_bus is
         --   0 = invisible, 1 = color 1, 2 = color 2, 3 = color 3 (por defecto).
         --   Escribirlo NO cambia la pantalla: hay que disparar SETUP ($D816)
         --   (que limpia la VRAM) para que la fuente se re-expanda.
-        font_color_out : out std_logic_vector(1 downto 0)
+        font_color_out : out std_logic_vector(1 downto 0);
+
+        -- TABLA DE SCROLL POR LINEA (Fase 21)
+        --   $D819 LS_CTRL (W): bit0 = tabla X activa, bit1 = tabla Y activa.
+        --                      Al arrancar 0: el scroll y las bandas como siempre.
+        --   $D81A LS_LINE (W): linea logica (0..239) que se va a escribir.
+        --   $D81B LS_LO   (W): bits 7:0 del valor.
+        --   $D81C LS_HI   (W): bits 2:0 = bits 10:8 del valor; bit 7 = tabla
+        --                      (0 = X, 1 = Y). ESCRIBE la entrada y LS_LINE++
+        --                      (satura en 255).
+        ls_ctrl_out  : out std_logic_vector(1 downto 0);
+        ls_wr_out    : out std_logic;                    -- pulso (dominio video)
+        ls_addr_out  : out std_logic_vector(8 downto 0); -- tabla(1) & linea(8)
+        ls_data_out  : out std_logic_vector(10 downto 0);
+
+        -- OAM SOMBRA (Fase 22)
+        --   $D900-$D99F (W): 160 bytes = 32 sprites x 5 campos, mismo formato
+        --                    que la OAM. Lectura y escritura (LDA, STA, INC...).
+        --   $D81D       (W): escribir cualquier valor pide COPIAR la sombra a
+        --                    la OAM; video_core la hace al empezar el siguiente
+        --                    VBLANK (160 ciclos de pixel, ~6 us).
+        --   La sombra es un BSRAM de doble puerto: puerto A en clk_sys (CPU,
+        --   lectura y escritura, como la ROM) y puerto B en clk_vid (lectura de
+        --   video_core para la copia, por sh_raddr/sh_rdata). La lectura del
+        --   CPU sale por cpu_data_out y Data_bus_mux, como STATUS.
+        sh_raddr        : in  std_logic_vector(7 downto 0) := (others => '0');
+        sh_rdata        : out std_logic_vector(7 downto 0);
+        oam_commit_out  : out std_logic                  -- pulso (dominio video)
     );
 end entity;
 
@@ -201,6 +228,32 @@ architecture rtl of video_bus is
     signal is_vid_setup  : std_logic;
     signal is_vid_setupst: std_logic;
 
+    -- TABLA DE SCROLL POR LINEA ($D819-$D81C): como la paleta, registros en
+    -- clk_sys + cruce por toggle; LS_CTRL es estable y va directo (el core lo
+    -- sincroniza con 2FF, igual que el scroll).
+    signal ls_ctrl_r   : std_logic_vector(1 downto 0) := (others => '0');
+    signal ls_line_r   : std_logic_vector(7 downto 0) := (others => '0');
+    signal ls_lo_r     : std_logic_vector(7 downto 0) := (others => '0');
+    signal ls_addr_s   : std_logic_vector(8 downto 0) := (others => '0');  -- latcheado
+    signal ls_data_s   : std_logic_vector(10 downto 0) := (others => '0');
+    signal ls_req      : std_logic := '0';       -- toggle en clk_sys
+    signal ls_active_d : std_logic := '0';
+    signal ls_sync1, ls_sync2, ls_sync3 : std_logic := '0';
+    signal ls_addr_v, ls_addr_v2 : std_logic_vector(8 downto 0) := (others => '0');
+    signal ls_data_v, ls_data_v2 : std_logic_vector(10 downto 0) := (others => '0');
+
+    -- OAM SOMBRA ($D900-$D99F) y peticion de copia ($D81D)
+    type shadow_t is array (0 to 255) of std_logic_vector(7 downto 0);
+    signal shadow     : shadow_t;
+    attribute syn_ramstyle : string;
+    attribute syn_ramstyle of shadow : signal is "block_ram";
+    signal sh_sel     : std_logic;              -- direccion en $D900-$D99F
+    signal sh_we      : std_logic;              -- escritura del CPU en la sombra
+    signal sh_cpu_q   : std_logic_vector(7 downto 0) := (others => '0');
+    signal cm_req     : std_logic := '0';       -- toggle en clk_sys
+    signal cm_active_d : std_logic := '0';
+    signal cm_sync1, cm_sync2 : std_logic := '0';
+
 begin
 
     is_vid_lo  <= '1' when cpu_addr = x"D800" else '0';
@@ -232,6 +285,7 @@ begin
                 b3x_hi_r <= (others => '0');
                 b3y_lo_r <= (others => '0');
                 b3y_hi_r <= (others => '0');
+                ls_ctrl_r <= (others => '0');   -- tabla por linea apagada
             elsif cpu_rw = '0' then
                 if cpu_addr = x"D804" then
                     sc_x_lo_r <= cpu_data_in;
@@ -265,6 +319,8 @@ begin
                     b3y_hi_r <= cpu_data_in(2 downto 0);
                 elsif cpu_addr = x"D818" then
                     font_color_r <= cpu_data_in(1 downto 0);
+                elsif cpu_addr = x"D819" then
+                    ls_ctrl_r <= cpu_data_in(1 downto 0);
                 end if;
             end if;
         end if;
@@ -286,6 +342,9 @@ begin
     -- Color de la fuente ($D818)
     font_color_out <= font_color_r;
 
+    -- Tabla de scroll por linea: control ($D819)
+    ls_ctrl_out <= ls_ctrl_r;
+
     -- ========================================================================
     -- Captura de la escritura del CPU en clk_sys
     --   IMPORTANTE: el CPU mantiene la direccion y r_w durante VARIOS ciclos de
@@ -299,8 +358,21 @@ begin
         variable dat_active : std_logic;
         variable pal_active : std_logic;
         variable setup_active : std_logic;
+        variable ls_active : std_logic;
+        variable cm_active : std_logic;
     begin
         if rising_edge(clk_sys) then
+            -- Peticion de copia ($D81D): primer ciclo -> toggle (como SETUP)
+            if cpu_rw = '0' and cpu_addr = x"D81D" then
+                cm_active := '1';
+            else
+                cm_active := '0';
+            end if;
+            if cm_active = '1' and cm_active_d = '0' then
+                cm_req <= not cm_req;
+            end if;
+            cm_active_d <= cm_active;
+
             if rst_n = '0' then
                 addr_lo_reg <= (others => '0');
                 addr_hi_reg <= (others => '0');
@@ -312,7 +384,33 @@ begin
                 pal_ptr_s   <= (others => '0');
                 setup_req    <= '0';
                 setup_active_d <= '0';
+                ls_req      <= '0';
+                ls_active_d <= '0';
+                ls_line_r   <= (others => '0');
             else
+                -- '1' si el CPU esta escribiendo AHORA en LS_HI ($D81C)
+                if cpu_rw = '0' and cpu_addr = x"D81C" then
+                    ls_active := '1';
+                else
+                    ls_active := '0';
+                end if;
+                if cpu_rw = '0' and cpu_addr = x"D81A" then
+                    ls_line_r <= cpu_data_in;
+                elsif cpu_rw = '0' and cpu_addr = x"D81B" then
+                    ls_lo_r <= cpu_data_in;
+                end if;
+                -- Escritura de LS_HI: en el PRIMER ciclo -> latchear entrada y
+                -- valor, toggle, y LS_LINE++ (satura en 255, como PAL_PTR).
+                if (ls_active = '1') and (ls_active_d = '0') then
+                    ls_addr_s <= cpu_data_in(7) & ls_line_r;
+                    ls_data_s <= cpu_data_in(2 downto 0) & ls_lo_r;
+                    if ls_line_r /= x"FF" then
+                        ls_line_r <= std_logic_vector(unsigned(ls_line_r) + 1);
+                    end if;
+                    ls_req <= not ls_req;
+                end if;
+                ls_active_d <= ls_active;
+
                 -- '1' si el CPU esta escribiendo AHORA en VID_DATA
                 if cpu_rw = '0' and is_vid_dat = '1' then
                     dat_active := '1';
@@ -410,7 +508,25 @@ begin
                 setup_sync1 <= '0';
                 setup_sync2 <= '0';
                 setup_req_out <= '0';
+                ls_sync1 <= '0';
+                ls_sync2 <= '0';
+                ls_sync3 <= '0';
+                ls_wr_out <= '0';
             else
+                -- TABLA POR LINEA: igual que la paleta (2FF de dir/dato + flanco)
+                ls_addr_v  <= ls_addr_s;
+                ls_addr_v2 <= ls_addr_v;
+                ls_data_v  <= ls_data_s;
+                ls_data_v2 <= ls_data_v;
+                ls_sync1 <= ls_req;
+                ls_sync2 <= ls_sync1;
+                ls_sync3 <= ls_sync2;
+                if ls_sync2 /= ls_sync3 then
+                    ls_wr_out <= '1';
+                else
+                    ls_wr_out <= '0';
+                end if;
+
                 wr_sync1 <= write_req;
                 wr_sync2 <= wr_sync1;
                 wr_sync3 <= wr_sync2;
@@ -467,6 +583,47 @@ begin
     pal_lo_out  <= pal_lo_v2;
     pal_hi_out  <= pal_hi_v2;
 
+    -- Salidas de la tabla por linea
+    ls_addr_out <= ls_addr_v2;
+    ls_data_out <= ls_data_v2;
+
+    -- OAM SOMBRA: BSRAM de doble puerto.
+    --   Puerto A (clk_sys): la direccion del CPU entra directa, como en la ROM.
+    --   Escritura: en CADA flanco mientras el CPU escribe (igual que los
+    --   registros de scroll), asi dos escrituras seguidas a la misma direccion
+    --   (INC/DEC/ASL... escriben el valor viejo y luego el nuevo) dejan la
+    --   ultima. Lectura: el dato registrado a mitad del ciclo del CPU lo toma
+    --   Data_bus_mux en el flanco de bajada siguiente (mismo camino que la ROM).
+    sh_sel <= '1' when cpu_addr(15 downto 8) = x"D9" and
+                       unsigned(cpu_addr(7 downto 0)) < 160 else '0';
+    sh_we  <= sh_sel and not cpu_rw;
+    process (clk_sys)
+    begin
+        if rising_edge(clk_sys) then
+            -- modo "normal" del BSRAM (el DPB de Gowin no admite read-first):
+            -- al escribir, la salida se queda como estaba
+            if sh_we = '1' then
+                shadow(to_integer(unsigned(cpu_addr(7 downto 0)))) <= cpu_data_in;
+            else
+                sh_cpu_q <= shadow(to_integer(unsigned(cpu_addr(7 downto 0))));
+            end if;
+        end if;
+    end process;
+    process (clk_vid)
+    begin
+        if rising_edge(clk_vid) then
+            sh_rdata <= shadow(to_integer(unsigned(sh_raddr)));
+            -- peticion de copia: toggle sincronizado (2FF) -> pulso
+            cm_sync1 <= cm_req;
+            cm_sync2 <= cm_sync1;
+            if cm_sync1 /= cm_sync2 then
+                oam_commit_out <= '1';
+            else
+                oam_commit_out <= '0';
+            end if;
+        end if;
+    end process;
+
     -- ========================================================================
     -- Salidas hacia el motor de video
     --   area   = addr_hi_reg(7 downto 6)
@@ -496,6 +653,7 @@ begin
     cpu_data_out <= status_in when (cpu_rw = '1' and is_vid_st = '1')
                     else ("000" & (not setup_busy_in) & "000" & setup_busy_in)
                          when (cpu_rw = '1' and is_vid_setupst = '1')
+                    else sh_cpu_q when (cpu_rw = '1' and sh_sel = '1')
                     else (others => 'Z');
 
 end architecture;

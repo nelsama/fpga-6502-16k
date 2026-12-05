@@ -3,15 +3,15 @@
 Computador retro basado en el procesador **MOS 6502** implementado en una [**Sipeed Tang Nano 9K**](https://wiki.sipeed.com/hardware/en/tang/Tang-Nano-9K/Nano-9K.html) (Gowin GW1NR-9). Incluye CPU, memoria RAM/ROM expandida, puertos GPIO bidireccionales, comunicación I2C, SPI, UART, **chip de sonido SID 6581** y **salida de vídeo HDMI** (tiles + sprites, para juegos retro).
 
 > 🆕 **32 KB de RAM** (`$0000-$7FFF`) y 16 KB de ROM (`$8000-$BFFF`). La ROM incluida es el
-> **monitor v3.4.0**, que deja a los programas 30 KB seguidos (`$0800-$7FFF`) y lee la
+> **monitor v3.5.0**, que deja a los programas 30 KB seguidos (`$0800-$7FFF`) y lee la
 > SD en **FAT16/FAT32** (tarjetas formateadas en el PC).
 
-### Novedades (noviembre de 2026)
+### Novedades (noviembre-diciembre de 2026)
 
 | Cambio | Antes | Ahora |
 |---|---|---|
 | RAM del CPU | 16 KB (BSRAM) | **32 KB** (2 KB BSRAM + 30 KB PSRAM), sin wait-states |
-| Sprites por línea | 8 | **12** |
+| Sprites por línea | 8 | **16** (12 hasta la Fase 22) |
 | Transparencia entre sprites | no | **sí** |
 | SPI | IP de Gowin (3 latches) | módulo propio sin latches, mismos registros |
 | PLL de audio | pedía 648 MHz, fuera de rango | **81 MHz** |
@@ -20,21 +20,24 @@ Computador retro basado en el procesador **MOS 6502** implementado en una [**Sip
 | Paletas | 4 de fondo + 4 de sprite | **8 + 8** (`PAL_PTR` de 6 bits) |
 | Atributo de tile | paleta y sólido | **+ FLIP_X, FLIP_Y, PRIO de celda y banco de tiles** |
 | Patrones | 256 de fondo + 128 de sprite | **512 de fondo + 256 de sprite** |
+| Scroll | 3 bandas | **+ tabla de scroll X/Y por línea** (`$D819`-`$D81C`) |
+| Escribir los 32 sprites | por el puerto `$D800`-`$D802` | **+ OAM sombra** (`$D900`-`$D99F`, copia atómica en el VBLANK con `$D81D`) |
 
 **Recursos de la FPGA:**
 
 | Recurso | Uso | Total |
 |---|---:|---:|
-| Lógica (LUT + ALU + RAM16) | 5277 (62 %) | 8640 |
-| Registros | 2745 (41 %) | 6771 |
-| CLS | 3522 (82 %) | 4320 |
-| BSRAM | 22 (85 %) | 26 |
+| Lógica (LUT + ALU + RAM16) | 5546 (65 %) | 8640 |
+| Registros | 2949 (44 %) | 6771 |
+| CLS | 3636 (85 %) | 4320 |
+| BSRAM | 24 (93 %) | 26 |
 | DSP | 2 | 10 |
 | PLL | 2 | 2 |
 
 Los programas anteriores funcionan sin cambios en los registros. Cambia lo que se ve: aparecen
-los sprites 9.º a 12.º de una línea y los huecos de un sprite dejan ver el de detrás. Además,
-`OVERFLOW` (`$D803` bit 6) se activa al llegar a 12 sprites en una línea, y no a 8.
+los sprites 13.º a 16.º de una línea y los huecos de un sprite dejan ver el de detrás. Además,
+`OVERFLOW` (`$D803` bit 6) se activa al llegar a 16 sprites en una línea. La tabla por línea
+arranca apagada y la OAM sombra solo se copia si se escribe `$D81D`.
 
 ## 🏗️ Arquitectura del Sistema
 
@@ -84,7 +87,8 @@ los sprites 9.º a 12.º de una línea y los huecos de un sprite dejan ver el de
 | `$C030 - $C03F` | 16 bytes | **Timer de precisión** |
 | `$C040 - $C047` | 8 bytes | **SPI Master** (SD Card) |
 | `$D400 - $D41F` | 32 bytes | **SID 6581** (compatible C64) |
-| `$D800 - $D818` | 25 bytes | **Vídeo** (VRAM indirecta + registros) |
+| `$D800 - $D81D` | 30 bytes | **Vídeo** (VRAM indirecta + registros + tabla por línea + commit de la OAM) |
+| `$D900 - $D99F` | 160 bytes | **OAM sombra** (lectura y escritura) |
 | `$FFFA - $FFFF` | 6 bytes | **Vectores** (mapeados a ROM $BFFA-$BFFF) |
 
 ### Registros de Video
@@ -113,6 +117,12 @@ El CPU controla el motor de video (tiles + sprites, estilo NES/VIC-II) por un
 | `$D816` | `SETUP` | W | Escribir cualquier valor **dispara el setup de hardware** (limpiar VRAM + re-expandir fuente) |
 | `$D817` | `SETUP_ST` | R | Estado del setup: bit0 = BUSY, bit4 = VIDEO_READY |
 | `$D818` | `FONT_COLOR` | W | Color del trazo de la fuente (0-3); se aplica en el siguiente `SETUP` |
+| `$D819` | `LS_CTRL` | W | Tabla de scroll por línea: bit0 = tabla X activa, bit1 = tabla Y activa (0 al arrancar) |
+| `$D81A` | `LS_LINE` | W | Línea (0-239) a escribir; avanza sola |
+| `$D81B` | `LS_LO` | W | Valor bits 7:0 |
+| `$D81C` | `LS_HI` | W | Bits 2:0 = bits 10:8 del valor; bit 7 = tabla (0 X, 1 Y) → escribe y avanza `LS_LINE` |
+| `$D81D` | `OAM_COMMIT` | W | Cualquier valor: **copia la OAM sombra a la OAM** al empezar el próximo VBLANK |
+| `$D900-$D99F` | `OAM_SHADOW` | R/W | OAM sombra: 160 bytes (32 sprites × 5), mismo formato que la OAM; se lee y se escribe como RAM |
 
 **Areas** (`$D801` bits 7:6): `00`=tilemap, `01`=atributos, `10`=patrones fondo,
 `11`=sprite/OAM (bit 3: `0`=OAM, `1`=patron de sprite).
@@ -160,7 +170,7 @@ bit 4 SCALE2X, bit 2 = bit 8 de X, bits 1:0 paleta. **Y >= 248 deshabilita el sp
 **X es de 9 bits** (0-511; cubre toda la pantalla de 320 px).
 
 **Solapes:** en cada píxel se ve el sprite **opaco** de menor índice; donde es color 0 se
-ve el sprite de detrás. **Hasta 12 sprites por línea.**
+ve el sprite de detrás. **Hasta 16 sprites por línea.**
 
 > 📖 **Manual completo:** [`docs/07-MANUAL-PROGRAMACION.md`](docs/07-MANUAL-PROGRAMACION.md)
 
@@ -531,17 +541,22 @@ El SID es mono: suena igual por los dos canales. Para monitores solo DVI, genér
   **flips X/Y** y **prioridad sobre los sprites** (para pasar por detrás de columnas,
   puertas…).
 - **Sprites:** 32 en OAM (8×8), **256 patrones**, **8 paletas**, con flips X/Y, prioridad, **escala 2×**,
-  **X de 9 bits** (0-511) y **transparencia entre sprites**. **Hasta 12 sprites por
+  **X de 9 bits** (0-511) y **transparencia entre sprites**. **Hasta 16 sprites por
   línea** (ver el manual §13).
 - **Scroll** horizontal y vertical sobre el mapa, con envoltura.
 - **Split de raster:** hasta **3 bandas** con scroll independiente (HUD fijo arriba/abajo).
+- **Tabla de scroll por línea** (`$D819`-`$D81C`): un scroll X y/o Y distinto en cada una de
+  las 240 líneas, sin CPU (parallax de muchas franjas, ondas, carreteras).
+- **OAM sombra** (`$D900`-`$D99F` + `$D81D`): los 32 sprites se leen y se escriben como
+  memoria normal (también `INC`/`DEC`) en cualquier momento del frame y el core los pasa enteros a la OAM al empezar el VBLANK
+  (cambio atómico, sin parar el CPU).
 - **Modo texto:** charset del C64 (96 caracteres) como tiles (`tile = ASCII`).
 - **Colisión sprite↔tile** (celdas sólidas) con punto de colisión configurable y
   auto-escala 1×/2×. La colisión sprite↔sprite se hace por software.
 - **Setup de hardware** (`$D816`): limpia toda la VRAM y re-expande la fuente de
   texto en ~184 µs, para cambiar de pantalla sin hacerlo celda a celda.
 - **Estados en STATUS** (`$D803`): VBLANK, SPRITE_OVERFLOW, SOLID_HIT, VIDEO_READY.
-- **Recursos:** 9 bloques BSRAM; el OAM y el line buffer están en RAM distribuida.
+- **Recursos:** 10 bloques BSRAM; el OAM y el line buffer están en RAM distribuida.
 
 > 📖 **Manual de programación (para juegos):** [`docs/07-MANUAL-PROGRAMACION.md`](docs/07-MANUAL-PROGRAMACION.md)
 > (el Apéndice B es la especificación exacta para el emulador)

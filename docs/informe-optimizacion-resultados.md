@@ -299,3 +299,80 @@ del place & route.
   alto de la dirección de patrón de sprite hace fallar su prueba.
 
 **Pendiente:** probar en la placa con `examples/bancos` de la librería cc65.
+
+## 12. 16 sprites por línea, tabla de scroll por línea y OAM sombra
+
+Tres fases, compiladas por separado (bitstream de cada una guardado aparte):
+
+- **A) 16 sprites por línea:** `NSL` de 12 a 16 y `lb_n` de 4 a 5 bits. El line
+  buffer (`lb_pay`) ya tenía 16 entradas; crecen los registros por hueco (X, escala,
+  máscara de opacidad) y los comparadores del selector.
+- **B) Tabla de scroll por línea** (`$D819`-`$D81C`): `lstab`, 2 × 256 entradas de 11
+  bits en un BSRAM. En `H_TOTAL-4`/`-3` se leen X e Y de la línea lógica siguiente y en
+  `H_TOTAL-1` se cargan en `scroll_x`/`scroll_y`, después de las bandas (la tabla gana en
+  su eje). Escritura por `video_bus` con el mismo cruce por toggle que la paleta.
+- **C) OAM sombra** (`$D900`-`$D99F` + `$D81D`, lectura y escritura): un BSRAM de doble
+  reloj en `video_bus` (256 × 8, se usan 160). Puerto A en `clk_sys` con la dirección del
+  CPU directa, como la ROM: escribe en cada flanco mientras el CPU escribe (como los
+  registros de scroll, así `INC`/`DEC` dejan el valor nuevo) y la lectura registrada a
+  mitad del ciclo sale por `cpu_data_out` y `Data_bus_mux` (flanco de bajada), el mismo
+  camino que `STATUS`. Modo "normal" del BSRAM: el DPB de Gowin no admite read-first
+  (error PA2122). Puerto B en `clk_vid` para la copia. Escribir `$D81D`
+  cambia un toggle que cruza a `clk_vid` y deja una copia pendiente. `video_core` la
+  hace al empezar el VBLANK (`v_cnt = 480`, `h_cnt = 0`, con `init_done`): 160 ciclos de
+  27 MHz (~6 µs), leyendo la sombra con un ciclo de latencia y escribiendo la OAM por un
+  mux delante de su puerto de escritura (la copia tiene prioridad sobre el CPU). No
+  toca la dirección ni `r_w` del CPU: la lectura usa el mux de datos que ya existía.
+
+**Primer intento de C: DMA maestro de bus (descartado).** `src/oam_dma.vhd` congelaba
+el 6502 (`enable` de `cpu65xx` por el puerto `rdy` de `A6502`) y copiaba 160 bytes de
+la RAM por el puerto indirecto (483 ciclos, ~143 µs). Pasaba la simulación con el CPU
+real, pero **en la placa no arrancaba** (pantalla azul, sin UART). Bisección en la
+placa: A y B arrancan; sin el `enable`, sin el triestado del dato y con el disparo
+movido a `$D81F` tampoco arranca; **quitando solo el mux de `addr_bus`/`r_w`
+(seleccionado por `dma_busy`) sí arranca**, aunque el DMA no se dispare nunca. Timing
+y warnings iguales en los dos casos; la causa exacta no se encontró. Se sustituyó por
+la OAM sombra, que deja el bus del CPU como estaba. El módulo quedó fuera del proyecto.
+
+| Recurso | §11 (512 tiles) | A (16/línea) | B (+ tabla) | C (+ sombra) |
+|---|---:|---:|---:|---:|
+| Logic | 5277 | 5354 | 5468 | **5546 (65 %)** |
+| Register | 2745 | 2818 | 2917 | **2949 (44 %)** |
+| RAM16 | 51 | 51 | 51 | 51 |
+| CLS | 3522 (82 %) | 3622 (84 %) | 3651 (85 %) | **3636 (85 %)** |
+| BSRAM | 22 / 26 | 22 / 26 | 23 / 26 | **24 / 26** |
+
+Sin slack negativo y sin latches. Fmax final: `pix` 30,4 MHz (necesita 27), `cpuclk`
+27,5 MHz (3,375), `sysclk` 29,0 MHz (6,75).
+
+**Verificación (GHDL):**
+
+- **Compatibilidad** contra el core de HEAD (512 tiles, 12 por línea), con como mucho
+  11 sprites activos, tabla apagada y sin usar la sombra: 0 diferencias en 1 millón de
+  ciclos (602.172 cambios de TMDS comparados), también con la sombra ya añadida.
+  Con 12 en una línea el `OVERFLOW` viejo salta y el nuevo no: es la diferencia buscada.
+- **16 por línea, prueba dirigida:** 16 sprites sólidos en fila; píxeles de sprite en
+  la línea: viejo 192 / nuevo 256 (= 16 × 8 × 2), y `OVERFLOW` a los 16.
+- **Tabla por línea, prueba dirigida:** barra vertical con X[L] = 3L mod 200 (cada línea
+  desplazada 2·X[L] píxeles físicos respecto a la línea 0) y barra horizontal con
+  Y[L] = 7L mod 256: 0 errores en las 960 líneas medidas.
+- **OAM sombra, camino completo** (`video_bus` + `video_core` cableados como en
+  `Board.vhd`, CPU simulado a 3,375 MHz): sprite 0 escrito solo en la sombra; sin commit
+  no aparece en 3 frames; commit en la línea 50 del frame 3: ese frame sigue sin él (0
+  píxeles en la línea 64) y desde el frame 4 aparece (16 píxeles). Con el `Data_bus_mux`
+  real y el dato tomado donde lo toma el 6502: lecturas correctas, `INC` y `DEC DEC`
+  (lectura + escritura del viejo + escritura del nuevo en ciclos seguidos), tres
+  escrituras seguidas a direcciones distintas, y `$D8FF`/`$D9A0` dejan el bus libre.
+
+**Monitor v3.5.0:** 6 entradas nuevas en la tabla de vídeo (versión 4), en las 11 libres:
+`vc_line_scroll_enable` (`$BEDF`), `vc_oam_dma` (`$BEE2`, copia un array a la sombra y
+hace el commit), `vc_line_scroll_fill` (`$BEE5`), `vc_line_scroll_set` (`$BEE8`),
+`vc_line_scroll_load` (`$BEEB`) y `vc_oam_commit` (`$BEEE`). El bitstream de `impl/` ya
+lleva esta ROM.
+
+**Probado en la placa** (2026-12-05): arranque normal del monitor y del APP LAUNCHER, y
+`examples/raster` de la librería cc65 (onda y parallax con la tabla por línea, 16 bolas
+sin parpadeo y fila de 16 sprites en la misma línea), con `vc_oam_dma` de `vc.lib` y de
+la ROM (`vcrom.lib`), y con la sombra usada directamente como tabla de sprites. Programa
+mínimo de lectura con el 6502 real: 160 bytes leídos sin error, `INC INC`/`DEC`/`ASL`/
+`INC abs,X` correctos y 32.000 escrituras + lecturas sin error.

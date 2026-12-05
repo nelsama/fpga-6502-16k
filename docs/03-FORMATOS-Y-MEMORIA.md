@@ -184,7 +184,7 @@ Dirección de un campo en el OAM (escritura indirecta): **`sprite * 5 + offset`*
 | Objeto grande | 16×16 = **4 sprites de 8×8** en rejilla 2×2 |
 | Objeto a 2× | 16×16 = 4 sprites con `SCALE2X`, separados **+16** px |
 | Patrones | 256 disponibles (banco `spr_arr`, 2048×16 = 2 bloques BSRAM) |
-| Sprites en pantalla | 32 en OAM; **12 por línea** (line buffer) |
+| Sprites en pantalla | 32 en OAM; **16 por línea** (line buffer) |
 | Prioridad | Gana el sprite **opaco** de menor índice; después se aplica **su** `PRIO` frente al fondo |
 | Transparencia entre sprites | **Sí**: donde el de delante es color 0 se ve el de detrás |
 
@@ -193,7 +193,7 @@ Dirección de un campo en el OAM (escritura indirecta): **`sprite * 5 + offset`*
 | Bit | Campo | Descripción |
 |-----|-------|-------------|
 | 7 | `VBLANK` | 1 = en vblank (seguro escribir VRAM) |
-| 6 | `SPRITE_OVERFLOW` | 1 = la línea llegó a 12 sprites (line buffer lleno) |
+| 6 | `SPRITE_OVERFLOW` | 1 = la línea llegó a 16 sprites (line buffer lleno) |
 | **5** | **`SOLID_HIT`** | 1 = algún sprite tocó un tile sólido (colisión, Fase 10/11) |
 | **4** | **`VIDEO_READY`** | **1 = inicialización de la VRAM terminada** |
 | 3:0 | — | reservado |
@@ -333,6 +333,7 @@ Comparación: NES = 25, C64 = 16, Master System = 32.
 | `$C040–$C047` | 8 B | SPI | Existente |
 | `$D400–$D41F` | 32 B | SID | Existente |
 | **`$D800–$D87F`** | **128 B** | **Vídeo** | **NUEVO** |
+| **`$D900–$D99F`** | **160 B** | **OAM sombra (lectura y escritura)** | **NUEVO** |
 | `$FFFA–$FFFF` | 6 B | Vectores | Existente |
 
 ### 5.2 Registros de vídeo (IMPLEMENTADOS)
@@ -394,7 +395,7 @@ no hay banda superior y todo arranca en la banda media (equivale a 2 bandas).
 | Bits | Campo | Descripción |
 |------|-------|-------------|
 | 7 | `VBLANK` | 1 = en vblank (seguro escribir VRAM) |
-| 6 | `SPRITE_OVERFLOW` | La línea llegó a 12 sprites (se recalcula por línea) |
+| 6 | `SPRITE_OVERFLOW` | La línea llegó a 16 sprites (se recalcula por línea) |
 | 5 | **`SOLID_HIT`** | 1 = algún sprite tocó un tile sólido (colisión sprite↔tile, Fase 10) |
 | **4** | **`VIDEO_READY`** | 1 = inicialización de la VRAM terminada |
 | 3:0 | — | reservado |
@@ -471,7 +472,7 @@ Dos pulsadores en los pines **85** y **86**, solo lectura:
 
 ## 6. Layout de la VRAM (IMPLEMENTADO)
 
-Arreglos BSRAM direccionados por separado. La VRAM son **6 bloques**:
+Arreglos BSRAM direccionados por separado. La VRAM son **11 bloques**:
 
 | Arreglo | Tamaño del arreglo | Posiciones usadas | BSRAM |
 |---------|--------------------|-------------------|-------|
@@ -480,12 +481,17 @@ Arreglos BSRAM direccionados por separado. La VRAM son **6 bloques**:
 | Patrones de fondo | 4096×16 | 4096 (2 bancos de 256 tiles) | 4 |
 | Patrones de sprite | 2048×16 | 2048 (256×8) | 2 |
 | **Fuente (`font_arr`)** | **2048×9** | **768 (96×8), 1bpp** | **1** |
-| **Total** | | | **9** |
+| Tabla de scroll por línea (`lstab`) | 512×11 | 2 × 256 (X e Y) | 1 |
+| OAM sombra (`shadow`, en `video_bus`) | 256×8 | 160 (32 × 5) | 1 |
+| **Total** | | | **11** |
 
 > El **OAM NO está en BSRAM**: son 32 sprites × 5 bytes en RAM distribuida (RAM16).
+> Se escribe por el puerto indirecto o desde la **OAM sombra** (`$D900`-`$D99F`, manual §6.5):
+> al escribir `$D81D`, el core copia la sombra entera a la OAM al empezar el próximo VBLANK.
+> La **tabla de scroll por línea** se escribe por `$D819`-`$D81C` (manual §8.3).
 
-Presupuesto medido del diseño completo: **26/26 BSRAM** (8 del stack de la CPU, 12 del
-ROM, 6 de la VRAM). **No queda ningún bloque libre.**
+Presupuesto medido del diseño completo (Fase 22): **23/26 BSRAM**. Quedan **3 bloques libres**.
+
 
 ### 6.0 Fuente de caracteres (`font_arr`)
 

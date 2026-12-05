@@ -120,6 +120,26 @@ entity video_core is
         --   Se aplica al re-expandir la fuente (SETUP, $D816).
         font_color_in : in std_logic_vector(1 downto 0);
 
+        -- TABLA DE SCROLL POR LINEA (Fase 21, registros $D819-$D81C en video_bus)
+        --   ls_ctrl_in : bit0 = tabla X activa, bit1 = tabla Y activa (estable).
+        --   ls_wr      : pulso de 1 ciclo de clk_pixel: escribir una entrada.
+        --   ls_addr    : tabla (bit 8: 0 = X, 1 = Y) & linea logica (7:0).
+        --   ls_data    : valor de scroll (11 bits).
+        --   Con la tabla activa, cada linea logica L usa scroll = tabla[L] en ese
+        --   eje (en vez del scroll de su banda). Por defecto apagada.
+        ls_ctrl_in  : in std_logic_vector(1 downto 0) := "00";
+        ls_wr       : in std_logic := '0';
+        ls_addr     : in std_logic_vector(8 downto 0) := (others => '0');
+        ls_data     : in std_logic_vector(10 downto 0) := (others => '0');
+
+        -- OAM SOMBRA (Fase 22, $D900-$D99F y $D81D en video_bus)
+        --   oam_commit : pulso: copiar la sombra a la OAM en el siguiente VBLANK.
+        --   sh_raddr   : direccion de lectura de la sombra (0..159).
+        --   sh_rdata   : dato de la sombra (1 ciclo de latencia).
+        oam_commit  : in  std_logic := '0';
+        sh_raddr    : out std_logic_vector(7 downto 0);
+        sh_rdata    : in  std_logic_vector(7 downto 0) := (others => '0');
+
         tmds_c0_p   : out std_logic;
         tmds_c0_n   : out std_logic;
         tmds_c1_p   : out std_logic;
@@ -296,6 +316,22 @@ architecture rtl of video_core is
     signal bg_color : std_logic_vector(11 downto 0) := x"48C";
 
     -- ========================================================================
+    -- TABLA DE SCROLL POR LINEA (Fase 21): 2 x 256 entradas de 11 bits (X e Y)
+    --   en un bloque BSRAM. Escritura por ls_wr; lectura registrada (1 ciclo).
+    --   Al final de cada linea fisica se leen X (h = H_TOTAL-4) e Y (H_TOTAL-3)
+    --   de la linea logica SIGUIENTE y en h = H_TOTAL-1 se cargan en el scroll,
+    --   el mismo instante en que hoy cambian las bandas.
+    -- ========================================================================
+    type lstab_t is array (0 to 511) of std_logic_vector(10 downto 0);
+    signal lstab    : lstab_t;
+    attribute syn_ramstyle of lstab : signal is "block_ram";
+    signal ls_raddr : unsigned(8 downto 0) := (others => '0');
+    signal ls_q     : std_logic_vector(10 downto 0) := (others => '0');
+    signal ls_nl    : unsigned(7 downto 0) := (others => '0');   -- linea logica siguiente
+    signal lsc_s1, lsc_s2 : std_logic_vector(1 downto 0) := "00";
+    signal lsx_next, lsy_next : std_logic_vector(10 downto 0) := (others => '0');
+
+    -- ========================================================================
     -- INICIALIZACION DE LA VRAM
     -- ========================================================================
     signal init_phase : integer range 0 to 4 := 0;
@@ -383,14 +419,31 @@ architecture rtl of video_core is
     signal oam_we    : std_logic;
     signal oam_spr   : unsigned(4 downto 0);   -- vid_addr / 5
     signal oam_fld   : unsigned(2 downto 0);   -- vid_addr mod 5
+    -- Escritura FINAL del OAM: la del CPU ($D800-$D802) o la de la copia de la
+    -- OAM sombra (que tiene prioridad mientras dura).
+    signal oam_we_w  : std_logic;
+    signal oam_spr_w : unsigned(4 downto 0);
+    signal oam_fld_w : unsigned(2 downto 0);
+    signal oam_d_w   : std_logic_vector(7 downto 0);
+    -- COPIA DE LA OAM SOMBRA (Fase 22): pendiente -> al entrar en el VBLANK
+    -- recorre los 160 bytes (1 por ciclo; la sombra entrega el dato al ciclo
+    -- siguiente, por eso la escritura va retrasada 1 ciclo).
+    signal cm_pend   : std_logic := '0';
+    signal cm_act    : std_logic := '0';
+    signal cm_idx    : unsigned(7 downto 0) := (others => '0');
+    signal cm_spr    : unsigned(4 downto 0) := (others => '0');
+    signal cm_fld    : unsigned(2 downto 0) := (others => '0');
+    signal cm_we     : std_logic := '0';
+    signal cm_spr_d  : unsigned(4 downto 0) := (others => '0');
+    signal cm_fld_d  : unsigned(2 downto 0) := (others => '0');
     -- ========================================================================
-    -- LINE BUFFER DE SPRITES (hasta 12 sprites por linea)
+    -- LINE BUFFER DE SPRITES (hasta 16 sprites por linea)
     --   Durante el blank se recolectan los sprites que cruzan la linea; luego,
     --   en el barrido visible, se comparan todos contra el pixel actual.
     --   Cada entrada: X, tile, paleta, fila. X y escala en registros; el resto en RAM16.
-    --   NSL=12: limite de 12 sprites por linea (comportamiento definido).
+    --   NSL=16: limite de 16 sprites por linea (comportamiento definido; antes 12).
     -- ========================================================================
-    constant NSL : integer := 12;   -- sprites maximos por linea
+    constant NSL : integer := 16;   -- sprites maximos por linea
 
     type lb_x_t   is array (0 to NSL-1) of unsigned(8 downto 0);
     type lb_pay_t is array (0 to 15) of std_logic_vector(19 downto 0);
@@ -415,7 +468,7 @@ architecture rtl of video_core is
     signal op_we   : std_logic := '0';
     signal op_slot : unsigned(3 downto 0) := (others => '0');
     signal op_fx   : std_logic := '0';
-    signal lb_n    : unsigned(3 downto 0) := (others => '0');  -- cuantos hay
+    signal lb_n    : unsigned(4 downto 0) := (others => '0');  -- cuantos hay (0..16)
 
     -- Indicador de "line buffer listo": se pone a 1 cuando el barrido del OAM
     -- ha terminado (oam_scan >= 32). Mientras esta a 0, la Fase 2 NO debe leer
@@ -597,6 +650,45 @@ begin
                 scroll_x <= unsigned(b3x_s2);
                 scroll_y <= unsigned(b3y_s2);
             end if;
+
+            -- TABLA POR LINEA (Fase 21): captura de X e Y de la linea siguiente
+            -- y carga en el ultimo ciclo. Va DESPUES de las bandas: si la tabla
+            -- de un eje esta activa, gana a la banda en ese eje. No se carga al
+            -- terminar la ultima linea visible: durante el VBLANK (colision)
+            -- queda el scroll de la linea 239.
+            lsc_s1 <= ls_ctrl_in;
+            lsc_s2 <= lsc_s1;
+            if h_cnt = H_TOTAL - 3 then
+                lsx_next <= ls_q;                 -- leido en H_TOTAL-4
+            end if;
+            if h_cnt = H_TOTAL - 2 then
+                lsy_next <= ls_q;                 -- leido en H_TOTAL-3
+            end if;
+            if (h_cnt = H_TOTAL - 1) and
+               ((v_cnt = V_TOTAL - 1) or (v_cnt < V_VISIBLE - 1)) then
+                if lsc_s2(0) = '1' then
+                    scroll_x <= unsigned(lsx_next);
+                end if;
+                if lsc_s2(1) = '1' then
+                    scroll_y <= unsigned(lsy_next);
+                end if;
+            end if;
+        end if;
+    end process;
+
+    -- Linea logica de la linea fisica SIGUIENTE (0 al acabar el frame)
+    ls_nl    <= (others => '0') when v_cnt = V_TOTAL - 1 else
+                resize(shift_right(resize(v_cnt, 11) + 1, 1), 8);
+    -- Dir. de lectura: X (bit 8 = 0) salvo en H_TOTAL-3, que se lee la Y
+    ls_raddr <= ('1' & ls_nl) when h_cnt = H_TOTAL - 3 else ('0' & ls_nl);
+
+    process (clk_pixel)
+    begin
+        if rising_edge(clk_pixel) then
+            if ls_wr = '1' then
+                lstab(to_integer(unsigned(ls_addr))) <= ls_data;
+            end if;
+            ls_q <= lstab(to_integer(ls_raddr));
         end if;
     end process;
 
@@ -1006,26 +1098,73 @@ begin
     oam_we <= '1' when rst_n = '1' and vid_we = '1' and init_done = '1'
                    and vid_area = "11" and vid_spr = '0'
                    and unsigned(vid_addr(7 downto 5)) < 5 else '0';
+    -- Copia de la OAM sombra (Fase 22)
+    sh_raddr <= std_logic_vector(cm_idx);
     process (clk_pixel)
     begin
         if rising_edge(clk_pixel) then
-            if oam_we = '1' and oam_fld = 0 then
-                oa_x(to_integer(oam_spr)) <= vid_data;
-                ob_x(to_integer(oam_spr)) <= vid_data;
+            if rst_n = '0' then
+                cm_pend <= '0';
+                cm_act  <= '0';
+                cm_we   <= '0';
+            else
+                if oam_commit = '1' then
+                    cm_pend <= '1';
+                end if;
+                -- el dato de cm_idx llega al ciclo siguiente: escribir entonces
+                cm_we    <= cm_act;
+                cm_spr_d <= cm_spr;
+                cm_fld_d <= cm_fld;
+                if cm_act = '1' then
+                    if cm_idx = 159 then
+                        cm_act <= '0';
+                    else
+                        cm_idx <= cm_idx + 1;
+                        if cm_fld = 4 then
+                            cm_fld <= (others => '0');
+                            cm_spr <= cm_spr + 1;
+                        else
+                            cm_fld <= cm_fld + 1;
+                        end if;
+                    end if;
+                elsif cm_pend = '1' and init_done = '1' and
+                      v_cnt = V_VISIBLE and h_cnt = 0 then
+                    -- empieza el VBLANK: copiar
+                    cm_act  <= '1';
+                    cm_pend <= '0';
+                    cm_idx  <= (others => '0');
+                    cm_spr  <= (others => '0');
+                    cm_fld  <= (others => '0');
+                end if;
             end if;
-            if oam_we = '1' and oam_fld = 1 then
-                oa_y(to_integer(oam_spr)) <= vid_data;
-                ob_y(to_integer(oam_spr)) <= vid_data;
+        end if;
+    end process;
+
+    oam_we_w  <= '1'      when cm_we = '1' else oam_we;
+    oam_spr_w <= cm_spr_d when cm_we = '1' else oam_spr;
+    oam_fld_w <= cm_fld_d when cm_we = '1' else oam_fld;
+    oam_d_w   <= sh_rdata when cm_we = '1' else vid_data;
+
+    process (clk_pixel)
+    begin
+        if rising_edge(clk_pixel) then
+            if oam_we_w = '1' and oam_fld_w = 0 then
+                oa_x(to_integer(oam_spr_w)) <= oam_d_w;
+                ob_x(to_integer(oam_spr_w)) <= oam_d_w;
             end if;
-            if oam_we = '1' and oam_fld = 2 then
-                oa_t(to_integer(oam_spr)) <= vid_data;               -- TILE 0..255
+            if oam_we_w = '1' and oam_fld_w = 1 then
+                oa_y(to_integer(oam_spr_w)) <= oam_d_w;
+                ob_y(to_integer(oam_spr_w)) <= oam_d_w;
             end if;
-            if oam_we = '1' and oam_fld = 3 then
-                oa_f(to_integer(oam_spr)) <= vid_data;
-                ob_f(to_integer(oam_spr)) <= vid_data(4) & vid_data(2);
+            if oam_we_w = '1' and oam_fld_w = 2 then
+                oa_t(to_integer(oam_spr_w)) <= oam_d_w;              -- TILE 0..255
             end if;
-            if oam_we = '1' and oam_fld = 4 then
-                ob_c(to_integer(oam_spr)) <= vid_data(5 downto 0);
+            if oam_we_w = '1' and oam_fld_w = 3 then
+                oa_f(to_integer(oam_spr_w)) <= oam_d_w;
+                ob_f(to_integer(oam_spr_w)) <= oam_d_w(4) & oam_d_w(2);
+            end if;
+            if oam_we_w = '1' and oam_fld_w = 4 then
+                ob_c(to_integer(oam_spr_w)) <= oam_d_w(5 downto 0);
             end if;
         end if;
     end process;
@@ -1293,7 +1432,7 @@ begin
     -- ========================================================================
     -- EVALUADOR DE SPRITES CON LINE BUFFER
     --   Fase 1 (blank): recorrer el OAM, guardar en el line buffer los sprites
-    --   que cruzan la linea actual (hasta 12).
+    --   que cruzan la linea actual (hasta 16).
     --   Fase 2 (visible): recorrer el line buffer combinacionalmente y elegir
     --   el primer sprite (menor indice) que cubre el pixel actual.
     --
@@ -1365,7 +1504,7 @@ begin
     begin
         if rising_edge(clk_pixel) then
             op_we   <= lb_we;
-            op_slot <= lb_n;
+            op_slot <= lb_n(3 downto 0);   -- solo se usa con op_we (lb_n < NSL)
             op_fx   <= lb_din(9);
             o := spr_pat_data(15 downto 8) or spr_pat_data(7 downto 0);
             if op_we = '1' then

@@ -120,6 +120,15 @@ architecture arch of Board is
 
     -- Color de la fuente ($D818)
     signal vid_font_color : std_logic_vector(1 downto 0);
+    -- Tabla de scroll por linea ($D819-$D81C)
+    signal vid_ls_ctrl : std_logic_vector(1 downto 0);
+    signal vid_ls_wr   : std_logic;
+    signal vid_ls_addr : std_logic_vector(8 downto 0);
+    signal vid_ls_data : std_logic_vector(10 downto 0);
+    -- OAM sombra ($D900-$D99F, copia con $D81D)
+    signal vid_sh_raddr   : std_logic_vector(7 downto 0);
+    signal vid_sh_rdata   : std_logic_vector(7 downto 0);
+    signal vid_oam_commit : std_logic;
 
     -- Generador de reloj 1 MHz para SID
     signal clk_1mhz         : std_logic := '0';
@@ -345,7 +354,14 @@ begin
 
         setup_req_out => vid_setup_req,
         setup_busy_in => vid_setup_busy,
-        font_color_out => vid_font_color
+        font_color_out => vid_font_color,
+        ls_ctrl_out  => vid_ls_ctrl,
+        ls_wr_out    => vid_ls_wr,
+        ls_addr_out  => vid_ls_addr,
+        ls_data_out  => vid_ls_data,
+        sh_raddr     => vid_sh_raddr,
+        sh_rdata     => vid_sh_rdata,
+        oam_commit_out => vid_oam_commit
     );
 
     video_core_inst : entity work.video_core
@@ -387,6 +403,13 @@ begin
         setup_busy  => vid_setup_busy,
 
         font_color_in => vid_font_color,
+        ls_ctrl_in  => vid_ls_ctrl,
+        ls_wr       => vid_ls_wr,
+        ls_addr     => vid_ls_addr,
+        ls_data     => vid_ls_data,
+        oam_commit  => vid_oam_commit,
+        sh_raddr    => vid_sh_raddr,
+        sh_rdata    => vid_sh_rdata,
 
         tmds_c0_p => hdmi_tmds_c0_p_out,
         tmds_c0_n => hdmi_tmds_c0_n_out,
