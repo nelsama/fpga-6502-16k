@@ -331,6 +331,7 @@ Comparación: NES = 25, C64 = 16, Master System = 32.
 | `$C020–$C023` | 4 B | UART | Existente |
 | `$C030–$C03F` | 16 B | Timer | Existente |
 | `$C040–$C047` | 8 B | SPI | Existente |
+| **`$C050–$C05F`** | **16 B** | **Multiplicador/divisor (Fase 23, manual §2.7)** | **NUEVO** |
 | `$D400–$D41F` | 32 B | SID | Existente |
 | **`$D800–$D87F`** | **128 B** | **Vídeo** | **NUEVO** |
 | **`$D900–$D99F`** | **160 B** | **OAM sombra (lectura y escritura)** | **NUEVO** |
@@ -343,12 +344,21 @@ Comparación: NES = 25, C64 = 16, Master System = 32.
 | `$D800` | `VID_ADDR_LO` | W | Dirección VRAM, byte bajo (8 bits) |
 | `$D801` | `VID_ADDR_HI` | W | Area (7:6) + pat_hi (5) + dir alta (2:0) |
 | `$D802` | `VID_DATA` | W | Dato; **escribirlo dispara la escritura** |
-| `$D803` | `STATUS` | R | READY (4) + VBLANK (7) + OVERFLOW (6) |
+| `$D803` | `STATUS` | R | VBLANK (7) + OVERFLOW (6) + SOLID_HIT (5) + READY (4) + SPR_HIT (3) |
 | `$D804` | `SCROLL_X_LO` | W | Scroll X (banda media), byte bajo |
 | `$D805` | `SCROLL_X_HI` | W | Scroll X, byte alto (bits 2:0) |
 | `$D806` | `SCROLL_Y_LO` | W | Scroll Y (banda media), byte bajo |
 | `$D807` | `SCROLL_Y_HI` | W | Scroll Y, byte alto (bits 2:0) |
 | `$D808` | `MAP_STRIDE` | W | Ancho del mapa en celdas (por defecto **64**) |
+
+Registros de interrupción y colisión (Fase 23, manual §10.5 y §11.4):
+
+| Dirección | Nombre | R/W | Descripción |
+|-----------|--------|-----|-------------|
+| `$D81E` | `IRQ_CTRL` | W | bit 0 = IRQ de VBLANK, bit 1 = IRQ de línea |
+| `$D81F` | `IRQ_LINE` | W | Línea lógica de la IRQ de línea (240-255 = nunca) |
+| `$D820` | `IRQ_STAT` | R/W | Pendientes (bit 0 VBLANK, bit 1 línea); escribir 1 borra |
+| `$D821–$D824` | `SPR_COLL` | R | Máscara de colisión sprite↔sprite del frame anterior (bit *n* = sprite *n*) |
 
 ### 5.3 Registros de split de raster (Fase 8, IMPLEMENTADOS)
 
@@ -398,7 +408,8 @@ no hay banda superior y todo arranca en la banda media (equivale a 2 bandas).
 | 6 | `SPRITE_OVERFLOW` | La línea llegó a 16 sprites (se recalcula por línea) |
 | 5 | **`SOLID_HIT`** | 1 = algún sprite tocó un tile sólido (colisión sprite↔tile, Fase 10) |
 | **4** | **`VIDEO_READY`** | 1 = inicialización de la VRAM terminada |
-| 3:0 | — | reservado |
+| 3 | **`SPR_HIT`** | 1 = algún sprite tocó a otro en el frame anterior (Fase 23) |
+| 2:0 | — | reservado |
 
 ### 5.5 Flag de usuario (`$C004`) — IMPLEMENTADO
 

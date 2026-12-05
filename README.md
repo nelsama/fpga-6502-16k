@@ -3,7 +3,7 @@
 Computador retro basado en el procesador **MOS 6502** implementado en una [**Sipeed Tang Nano 9K**](https://wiki.sipeed.com/hardware/en/tang/Tang-Nano-9K/Nano-9K.html) (Gowin GW1NR-9). Incluye CPU, memoria RAM/ROM expandida, puertos GPIO bidireccionales, comunicación I2C, SPI, UART, **chip de sonido SID 6581** y **salida de vídeo HDMI** (tiles + sprites, para juegos retro).
 
 > 🆕 **32 KB de RAM** (`$0000-$7FFF`) y 16 KB de ROM (`$8000-$BFFF`). La ROM incluida es el
-> **monitor v3.5.0**, que deja a los programas 30 KB seguidos (`$0800-$7FFF`) y lee la
+> **monitor v3.6.0**, que deja a los programas 30 KB seguidos (`$0800-$7FFF`) y lee la
 > SD en **FAT16/FAT32** (tarjetas formateadas en el PC).
 
 ### Novedades (noviembre-diciembre de 2026)
@@ -22,22 +22,26 @@ Computador retro basado en el procesador **MOS 6502** implementado en una [**Sip
 | Patrones | 256 de fondo + 128 de sprite | **512 de fondo + 256 de sprite** |
 | Scroll | 3 bandas | **+ tabla de scroll X/Y por línea** (`$D819`-`$D81C`) |
 | Escribir los 32 sprites | por el puerto `$D800`-`$D802` | **+ OAM sombra** (`$D900`-`$D99F`, copia atómica en el VBLANK con `$D81D`) |
+| Interrupciones de vídeo | no | **IRQ de VBLANK y de línea** (`$D81E`-`$D820`) |
+| Colisión sprite↔sprite | por software | **por hardware, píxel a píxel** (`$D821`-`$D824`) |
+| Multiplicar y dividir | por software | **multiplicador/divisor 16 bits** (`$C050`-`$C05F`) |
 
 **Recursos de la FPGA:**
 
 | Recurso | Uso | Total |
 |---|---:|---:|
-| Lógica (LUT + ALU + RAM16) | 5546 (65 %) | 8640 |
-| Registros | 2949 (44 %) | 6771 |
-| CLS | 3636 (85 %) | 4320 |
+| Lógica (LUT + ALU + RAM16) | 6054 (71 %) | 8640 |
+| Registros | 3204 (48 %) | 6771 |
+| CLS | 3804 (89 %) | 4320 |
 | BSRAM | 24 (93 %) | 26 |
-| DSP | 2 | 10 |
+| DSP | 2,5 | 10 |
 | PLL | 2 | 2 |
 
 Los programas anteriores funcionan sin cambios en los registros. Cambia lo que se ve: aparecen
 los sprites 13.º a 16.º de una línea y los huecos de un sprite dejan ver el de detrás. Además,
 `OVERFLOW` (`$D803` bit 6) se activa al llegar a 16 sprites en una línea. La tabla por línea
-arranca apagada y la OAM sombra solo se copia si se escribe `$D81D`.
+arranca apagada y la OAM sombra solo se copia si se escribe `$D81D`. Las IRQ de vídeo arrancan
+apagadas: un programa que no las activa no nota ningún cambio.
 
 ## 🏗️ Arquitectura del Sistema
 
@@ -86,8 +90,9 @@ arranca apagada y la OAM sombra solo se copia si se escribe `$D81D`.
 | `$C020 - $C023` | 4 bytes | **Registros UART** |
 | `$C030 - $C03F` | 16 bytes | **Timer de precisión** |
 | `$C040 - $C047` | 8 bytes | **SPI Master** (SD Card) |
+| `$C050 - $C05F` | 16 bytes | **Multiplicador/divisor** (16×16 → 32, 16/16 con resto) |
 | `$D400 - $D41F` | 32 bytes | **SID 6581** (compatible C64) |
-| `$D800 - $D81D` | 30 bytes | **Vídeo** (VRAM indirecta + registros + tabla por línea + commit de la OAM) |
+| `$D800 - $D824` | 37 bytes | **Vídeo** (VRAM indirecta + registros + tabla por línea + commit de la OAM + IRQ + colisión) |
 | `$D900 - $D99F` | 160 bytes | **OAM sombra** (lectura y escritura) |
 | `$FFFA - $FFFF` | 6 bytes | **Vectores** (mapeados a ROM $BFFA-$BFFF) |
 
@@ -101,7 +106,7 @@ El CPU controla el motor de video (tiles + sprites, estilo NES/VIC-II) por un
 | `$D800` | `VID_ADDR_LO` | W | Byte bajo de la dirección de VRAM |
 | `$D801` | `VID_ADDR_HI` | W | Área (7:6) + pat_hi (5) + banco de tiles (4) + bit3 + dir alta (2:0) |
 | `$D802` | `VID_DATA` | W | Dato; al escribir **dispara** la escritura |
-| `$D803` | `STATUS` | R | VBLANK(7), OVERFLOW(6), SOLID_HIT(5), VIDEO_READY(4) |
+| `$D803` | `STATUS` | R | VBLANK(7), OVERFLOW(6), SOLID_HIT(5), VIDEO_READY(4), SPR_HIT(3) |
 | `$D804/$D805` | `SCROLL_X` lo/hi | W | Scroll X (banda media) |
 | `$D806/$D807` | `SCROLL_Y` lo/hi | W | Scroll Y (banda media) |
 | `$D808` | `MAP_STRIDE` | W | Ancho del mapa en celdas (fijo 64) |
@@ -122,6 +127,10 @@ El CPU controla el motor de video (tiles + sprites, estilo NES/VIC-II) por un
 | `$D81B` | `LS_LO` | W | Valor bits 7:0 |
 | `$D81C` | `LS_HI` | W | Bits 2:0 = bits 10:8 del valor; bit 7 = tabla (0 X, 1 Y) → escribe y avanza `LS_LINE` |
 | `$D81D` | `OAM_COMMIT` | W | Cualquier valor: **copia la OAM sombra a la OAM** al empezar el próximo VBLANK |
+| `$D81E` | `IRQ_CTRL` | W | bit0 = IRQ de VBLANK, bit1 = IRQ de línea (0 al arrancar) |
+| `$D81F` | `IRQ_LINE` | W | Línea lógica (0-239) de la IRQ de línea; 240-255 = nunca |
+| `$D820` | `IRQ_STAT` | R/W | Pendientes: bit0 = VBLANK, bit1 = línea; escribir 1 borra el bit |
+| `$D821-$D824` | `SPR_COLL` | R | Sprites que tocaron a otro en el frame anterior (bit *n* = sprite *n*) |
 | `$D900-$D99F` | `OAM_SHADOW` | R/W | OAM sombra: 160 bytes (32 sprites × 5), mismo formato que la OAM; se lee y se escribe como RAM |
 
 **Areas** (`$D801` bits 7:6): `00`=tilemap, `01`=atributos, `10`=patrones fondo,
@@ -309,6 +318,23 @@ wait:
 **Nota:** los CS se manejan por software con los registros locales
 con registros locales ($C044, $C045)
 
+### Multiplicador/divisor (`$C050`-`$C05F`)
+
+`src/math_unit.vhd`: 16 × 16 → 32 bits (un bloque DSP) y división 16 / 16 con resto,
+4 bits por ciclo de `clk_sys`. Ambos resultados están listos para la instrucción siguiente.
+
+| Dirección | Registro | Tipo | Descripción |
+|-----------|----------|------|-------------|
+| `$C050/$C051` | A lo/hi | R/W | Operando A |
+| `$C052/$C053` | B lo/hi | R/W | Operando B |
+| `$C054-$C057` | P | R | Producto A × B (32 bits, `$C054` = byte bajo) |
+| `$C058/$C059` | Q lo/hi | R | Cociente A / B |
+| `$C05A/$C05B` | R lo/hi | R | Resto A % B |
+| `$C05C` | CTRL | R/W | bit0 = SIGNED; lectura: bit6 = DIV0, bit7 = BUSY |
+
+Con signo, el cociente y el resto siguen a C. Dividir por 0 da Q = `$FFFF` y R = A.
+Detalles y ejemplos en el manual, §2.7.
+
 ### Registros SID 6581 (Compatible C64)
 
 El chip de sonido SID está mapeado en `$D400-$D41F`, igual que en el Commodore 64.
@@ -363,12 +389,13 @@ El chip de sonido SID está mapeado en `$D400-$D41F`, igual que en el Commodore 
 
 ## 🖥️ Monitor (ROM)
 
-La ROM incluida es el **monitor v3.4.0** (UART a 115200 baudios). Memoria según su comando `I`:
+La ROM incluida es el **monitor v3.6.0** (UART a 115200 baudios). Memoria según su comando `I`:
 
 | Rango | Uso |
 |---|---|
 | `$0002-$00FF` | Página cero |
-| `$0200-$077F` | Variables del monitor y del FAT: **no usar** |
+| `$0200-$077D` | Variables del monitor y del FAT: **no usar** |
+| `$077E-$077F` | Vector de IRQ (v3.6.0): el monitor hace `JMP ($077E)`; un programa pone ahí su rutina |
 | `$0780-$07FF` | Pila de software del monitor: **no usar** |
 | `$0800-$7FFF` | RAM para programas |
 
@@ -552,10 +579,14 @@ El SID es mono: suena igual por los dos canales. Para monitores solo DVI, genér
   (cambio atómico, sin parar el CPU).
 - **Modo texto:** charset del C64 (96 caracteres) como tiles (`tile = ASCII`).
 - **Colisión sprite↔tile** (celdas sólidas) con punto de colisión configurable y
-  auto-escala 1×/2×. La colisión sprite↔sprite se hace por software.
+  auto-escala 1×/2×.
+- **Colisión sprite↔sprite por hardware**, píxel a píxel: máscara de 32 bits con los
+  sprites que tocaron a otro (`$D821`-`$D824`) y `SPR_HIT` en `STATUS`.
+- **IRQ de vídeo**: al empezar el VBLANK y/o en una línea elegida (`$D81E`-`$D820`).
+  El monitor (v3.6.0) reenvía la IRQ por un vector en RAM (`$077E`).
 - **Setup de hardware** (`$D816`): limpia toda la VRAM y re-expande la fuente de
   texto en ~184 µs, para cambiar de pantalla sin hacerlo celda a celda.
-- **Estados en STATUS** (`$D803`): VBLANK, SPRITE_OVERFLOW, SOLID_HIT, VIDEO_READY.
+- **Estados en STATUS** (`$D803`): VBLANK, SPRITE_OVERFLOW, SOLID_HIT, VIDEO_READY, SPR_HIT.
 - **Recursos:** 10 bloques BSRAM; el OAM y el line buffer están en RAM distribuida.
 
 > 📖 **Manual de programación (para juegos):** [`docs/07-MANUAL-PROGRAMACION.md`](docs/07-MANUAL-PROGRAMACION.md)

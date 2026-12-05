@@ -129,6 +129,11 @@ architecture arch of Board is
     signal vid_sh_raddr   : std_logic_vector(7 downto 0);
     signal vid_sh_rdata   : std_logic_vector(7 downto 0);
     signal vid_oam_commit : std_logic;
+    -- IRQ de video y colision sprite<->sprite (Fase 23)
+    signal vid_irq_line   : std_logic_vector(7 downto 0);
+    signal vid_line_match : std_logic;
+    signal vid_irq        : std_logic;
+    signal vid_spr_coll   : std_logic_vector(31 downto 0);
 
     -- Generador de reloj 1 MHz para SID
     signal clk_1mhz         : std_logic := '0';
@@ -218,7 +223,7 @@ begin
 
     -- Combinar todas las IRQs (activas en alto desde los módulos)
     -- El CPU 6502 tiene IRQ activa en bajo, así que invertimos
-    irq_combined <= not (i2c_irq or uart_irq or timer_irq or spi_irq);
+    irq_combined <= not (i2c_irq or uart_irq or timer_irq or spi_irq or vid_irq);
 
     cpu_6502 : entity work.A6502
     port map(
@@ -285,6 +290,17 @@ begin
         spi_mosi=>spi_mosi,
         spi_sclk=>spi_sclk,
         spi_cs_n=>spi_cs_n
+    );
+
+    -- Multiplicador / divisor por hardware ($C050-$C05F, Fase 23)
+    math_interface : entity work.math_unit
+    port map(
+        clk=>system_clk,
+        rst_n=>reset,
+        cpu_addr=>addr_bus,
+        cpu_data_in=>data_bus,
+        cpu_data_out=>data_bus,
+        cpu_rw=>r_w
     );
 
     -- SID 6581 Interface ($D400-$D41F) - Compatible C64
@@ -361,7 +377,11 @@ begin
         ls_data_out  => vid_ls_data,
         sh_raddr     => vid_sh_raddr,
         sh_rdata     => vid_sh_rdata,
-        oam_commit_out => vid_oam_commit
+        oam_commit_out => vid_oam_commit,
+        irq_line_out => vid_irq_line,
+        line_match_in => vid_line_match,
+        vid_irq      => vid_irq,
+        spr_coll_in  => vid_spr_coll
     );
 
     video_core_inst : entity work.video_core
@@ -410,6 +430,9 @@ begin
         oam_commit  => vid_oam_commit,
         sh_raddr    => vid_sh_raddr,
         sh_rdata    => vid_sh_rdata,
+        irq_line    => vid_irq_line,
+        line_match  => vid_line_match,
+        spr_coll    => vid_spr_coll,
 
         tmds_c0_p => hdmi_tmds_c0_p_out,
         tmds_c0_n => hdmi_tmds_c0_n_out,

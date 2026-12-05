@@ -376,3 +376,63 @@ sin parpadeo y fila de 16 sprites en la misma línea), con `vc_oam_dma` de `vc.l
 la ROM (`vcrom.lib`), y con la sombra usada directamente como tabla de sprites. Programa
 mínimo de lectura con el 6502 real: 160 bytes leídos sin error, `INC INC`/`DEC`/`ASL`/
 `INC abs,X` correctos y 32.000 escrituras + lecturas sin error.
+
+## 13. IRQ de vídeo, colisión sprite↔sprite y multiplicador/divisor (Fase 23)
+
+- **IRQ de vídeo** (`$D81E`-`$D820`, en `video_bus`, dominio `clk_sys`): dos fuentes
+  por nivel desde `video_core`, `vblank_f` (ahora registrado para no dar glitches al
+  sincronizarlo) y `line_match` (registrado, alto durante la línea física 2N con N =
+  `IRQ_LINE`, sólo con `v_cnt < 480`). Cada una pasa por dos flip-flops y su flanco de
+  subida marca un bit pendiente; se borra escribiendo 1 (si coinciden, gana la marca).
+  `vid_irq = OR(pend AND en)` entra en `irq_combined` de `Board.vhd`.
+- **Colisión sprite↔sprite** (`$D821`-`$D824`, `STATUS` bit 3): el selector de píxel se
+  partió en dos procesos; el primero da `lb_hit`, el vector de huecos con un píxel opaco
+  en `x0_log`, que comparten la selección y la colisión. El line buffer guarda además el
+  índice OAM de cada hueco (`lb_idx`, 5 bits). Por cada píxel visible, `lb_hit`
+  registrado da los dos huecos de menor índice (`h2 = h and (h - 1)`) y sus dos bits se
+  marcan en `sc_acc`. Al empezar la línea 480 se publica en `sc_out` y `spr_hit_f`, y se
+  limpia. `video_bus` copia la máscara en el flanco sincronizado del VBLANK. Comparar
+  todos los pares (lo que se descartó antes por coste) no hace falta: sólo hay 16 huecos
+  por línea y basta con los dos primeros opacos.
+- **Multiplicador/divisor** (`src/math_unit.vhd`, `$C050`-`$C05F`): producto 17 × 17
+  con signo en DSP (la extensión de signo sólo con `SIGNED = 1`) y división con resto
+  de 4 bits por ciclo de `clk_sys`, que empieza de nuevo con cada escritura en A, B o
+  `CTRL` y termina 5 ciclos de `clk_sys` después. Con signo, valores absolutos y signo
+  del resultado aplicado a la salida (semántica de C).
+
+| Recurso | §12 (C) | Fase 23 |
+|---|---:|---:|
+| Logic | 5546 (65 %) | **6054 (71 %)** |
+| Register | 2949 (44 %) | **3204 (48 %)** |
+| RAM16 | 51 | 55 |
+| CLS | 3636 (85 %) | **3804 (89 %)** |
+| BSRAM | 24 / 26 | 24 / 26 |
+| DSP | 2 | 2,5 |
+
+Sin slack negativo y sin latches. Fmax: `pix` 29,2 MHz (necesita 27), `cpuclk` 25,3 MHz,
+`sysclk` 14,5 MHz (6,75).
+
+**Verificación (GHDL):**
+
+- **Multiplicador/divisor:** 3030 casos (límites y aleatorios, con y sin signo) contra un
+  modelo, con el bus del 6502 simulado (escrituras `STA` y lecturas `LDA abs` seguidas):
+  0 errores.
+- **IRQ y colisión** (`video_bus` + `video_core` + `Data_bus_mux` cableados como en la
+  placa): máscara `23 02 70 00` para una escena con cuatro grupos de sprites solapados,
+  separados se limpia, `SPR_HIT` acompaña a la máscara; IRQ de línea 100 en `v_cnt` 200,
+  de VBLANK en 480 y de línea 0 en 0; la línea 240 no dispara; los pendientes se marcan
+  con la fuente apagada. 25 comprobaciones sin error.
+- **Compatibilidad** contra el core anterior, 3 semillas: 0 diferencias de imagen
+  (`STATUS` comparado sin el bit 3 nuevo y con el bit 7 un ciclo más tarde).
+
+**Monitor v3.6.0:** la IRQ salta por `JMP ($077E)`, vector en RAM que apunta a un `RTI`
+por defecto. Al arrancar y al volver de un programa, `irq_reset` hace `SEI`, restaura el
+vector, apaga las IRQ de vídeo (`$D81E` = 0) y borra los pendientes. La zona de RAM del
+monitor baja a `$0200-$077D`.
+
+**Probado en la placa** (2026-12-05) con un programa en C enlazado con `vc.lib`, con el
+mismo resultado que en el emulador: 12.000 operaciones de `hw_mul16`/`hw_div16`/… sin
+error, `vc_spr_hit` de los sprites 0-9 correcto, `vc_wait_frame` cuenta 120 frames en
+120 IRQ de VBLANK y 121 IRQ de línea, y un bucle de ~25 ms da 2 frames. 500
+multiplicaciones + divisiones: 29 frames con las rutinas de cc65, 8 con el hardware
+(incluye el bucle y el generador aleatorio). Al salir, el monitor sigue respondiendo.

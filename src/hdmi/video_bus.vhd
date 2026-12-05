@@ -143,7 +143,24 @@ entity video_bus is
         --   CPU sale por cpu_data_out y Data_bus_mux, como STATUS.
         sh_raddr        : in  std_logic_vector(7 downto 0) := (others => '0');
         sh_rdata        : out std_logic_vector(7 downto 0);
-        oam_commit_out  : out std_logic                  -- pulso (dominio video)
+        oam_commit_out  : out std_logic;                 -- pulso (dominio video)
+
+        -- IRQ DE VIDEO (Fase 23)
+        --   $D81E IRQ_CTRL (W): bit0 = IRQ al empezar el VBLANK, bit1 = IRQ de
+        --                       linea. Al arrancar 0 (sin IRQ).
+        --   $D81F IRQ_LINE (W): linea logica (0..239) de la IRQ de linea.
+        --   $D820 IRQ_STAT (R): bit0 = VBLANK pendiente, bit1 = LINEA pendiente
+        --                       (se marcan aunque la IRQ este desactivada).
+        --                  (W): escribir 1 en un bit lo borra (acuse).
+        --   La IRQ queda activa mientras haya un bit pendiente y habilitado.
+        irq_line_out   : out std_logic_vector(7 downto 0);
+        line_match_in  : in  std_logic := '0';
+        vid_irq        : out std_logic;                  -- 1 = pide IRQ
+
+        -- COLISION SPRITE <-> SPRITE (Fase 23)
+        --   $D821-$D824 SPR_COLL (R): mascara de 32 bits del frame anterior
+        --   ($D821 = sprites 0-7 ... $D824 = sprites 24-31; bit = sprite & 7).
+        spr_coll_in    : in  std_logic_vector(31 downto 0) := (others => '0')
     );
 end entity;
 
@@ -253,6 +270,16 @@ architecture rtl of video_bus is
     signal cm_req     : std_logic := '0';       -- toggle en clk_sys
     signal cm_active_d : std_logic := '0';
     signal cm_sync1, cm_sync2 : std_logic := '0';
+
+    -- IRQ DE VIDEO y COLISION SPRITE<->SPRITE (Fase 23)
+    signal irq_en_r   : std_logic_vector(1 downto 0) := (others => '0');
+    signal irq_line_r : std_logic_vector(7 downto 0) := x"FF";
+    signal irq_pend   : std_logic_vector(1 downto 0) := (others => '0');
+    signal vb_s1, vb_s2, vb_s3 : std_logic := '0';   -- VBLANK (status_in(7))
+    signal ln_s1, ln_s2, ln_s3 : std_logic := '0';   -- line_match_in
+    signal coll_r     : std_logic_vector(31 downto 0) := (others => '0');
+    signal irq_q      : std_logic_vector(7 downto 0);
+    signal irq_sel    : std_logic;                      -- $D820-$D824 (lectura)
 
 begin
 
@@ -625,6 +652,60 @@ begin
     end process;
 
     -- ========================================================================
+    -- IRQ DE VIDEO y COLISION SPRITE<->SPRITE (Fase 23)
+    --   VBLANK (status_in(7), registrado en video_core) y line_match_in son
+    --   NIVELES largos (45 lineas / 1 linea fisica = 32 us): se sincronizan con
+    --   2FF y su flanco de subida marca el evento como pendiente.
+    --   La mascara de colision se copia en el flanco del VBLANK: video_core la
+    --   actualiza en ese mismo instante y luego queda estable todo el frame,
+    --   y aqui se toma >= 2 ciclos de clk_sys despues.
+    --   Acuse ($D820 W): bits a 1 borran; un evento en el mismo ciclo gana.
+    -- ========================================================================
+    process (clk_sys)
+        variable clr, set : std_logic_vector(1 downto 0);
+    begin
+        if rising_edge(clk_sys) then
+            vb_s1 <= status_in(7);
+            vb_s2 <= vb_s1;
+            vb_s3 <= vb_s2;
+            ln_s1 <= line_match_in;
+            ln_s2 <= ln_s1;
+            ln_s3 <= ln_s2;
+            if vb_s2 = '1' and vb_s3 = '0' then
+                coll_r <= spr_coll_in;
+            end if;
+            if rst_n = '0' then
+                irq_en_r   <= (others => '0');
+                irq_line_r <= x"FF";
+                irq_pend   <= (others => '0');
+            else
+                set := (ln_s2 and not ln_s3) & (vb_s2 and not vb_s3);
+                clr := (others => '0');
+                if cpu_rw = '0' then
+                    if cpu_addr = x"D81E" then
+                        irq_en_r <= cpu_data_in(1 downto 0);
+                    elsif cpu_addr = x"D81F" then
+                        irq_line_r <= cpu_data_in;
+                    elsif cpu_addr = x"D820" then
+                        clr := cpu_data_in(1 downto 0);
+                    end if;
+                end if;
+                irq_pend <= (irq_pend and not clr) or set;
+            end if;
+        end if;
+    end process;
+    irq_line_out <= irq_line_r;
+    vid_irq <= (irq_pend(0) and irq_en_r(0)) or (irq_pend(1) and irq_en_r(1));
+
+    irq_sel <= '1' when unsigned(cpu_addr) >= 16#D820# and unsigned(cpu_addr) <= 16#D824# else '0';
+    with cpu_addr select irq_q <=
+        "000000" & irq_pend      when x"D820",
+        coll_r(7 downto 0)       when x"D821",
+        coll_r(15 downto 8)      when x"D822",
+        coll_r(23 downto 16)     when x"D823",
+        coll_r(31 downto 24)     when others;
+
+    -- ========================================================================
     -- Salidas hacia el motor de video
     --   area   = addr_hi_reg(7 downto 6)
     --   pat_hi = addr_hi_reg(5)
@@ -654,6 +735,7 @@ begin
                     else ("000" & (not setup_busy_in) & "000" & setup_busy_in)
                          when (cpu_rw = '1' and is_vid_setupst = '1')
                     else sh_cpu_q when (cpu_rw = '1' and sh_sel = '1')
+                    else irq_q when (cpu_rw = '1' and irq_sel = '1')
                     else (others => 'Z');
 
 end architecture;

@@ -94,11 +94,13 @@ begin
                 data_bus_out <= buttons_in;
 
             elsif ((addr_in = x"D803" or addr_in = x"D817" or
+                    (addr_unsigned >= x"D820" and addr_unsigned <= x"D824") or
                     (addr_in(15 downto 8) = x"D9" and unsigned(addr_in(7 downto 0)) < 160))
                    and r_w='1') then
                 -- Registros de LECTURA del video:
-                --   $D803 STATUS (VBLANK/OVERFLOW/HIT/READY)
+                --   $D803 STATUS (VBLANK/OVERFLOW/HIT/READY/SPR_HIT)
                 --   $D817 STATUS del SETUP (bit0=BUSY, bit4=READY)
+                --   $D820 IRQ_STAT, $D821-$D824 SPR_COLL (Fase 23)
                 --   $D900-$D99F OAM sombra
                 -- video_bus selecciona cual segun la direccion.
                 data_bus_out <= video_data_bus_in;

@@ -83,8 +83,9 @@ entity video_core is
         band3_y     : in  std_logic_vector(10 downto 0);
 
         -- Status del video (registro de LECTURA $D803)
-        --   bit 7 = VBLANK, bit 6 = SPRITE_OVERFLOW, bit 5 = HIT,
-        --   bit 4 = VIDEO_READY (1 = inicializacion de VRAM terminada)
+        --   bit 7 = VBLANK, bit 6 = SPRITE_OVERFLOW, bit 5 = SOLID_HIT,
+        --   bit 4 = VIDEO_READY (1 = inicializacion de VRAM terminada),
+        --   bit 3 = SPR_HIT (colision sprite<->sprite, Fase 23)
         status_out  : out std_logic_vector(7 downto 0);
         clear_stats : in  std_logic;   -- SIN USO: no hay flags sticky (ver STATUS)
 
@@ -139,6 +140,18 @@ entity video_core is
         oam_commit  : in  std_logic := '0';
         sh_raddr    : out std_logic_vector(7 downto 0);
         sh_rdata    : in  std_logic_vector(7 downto 0) := (others => '0');
+
+        -- IRQ DE VIDEO (Fase 23, registros en video_bus)
+        --   irq_line   : linea logica (0..239) de la IRQ de linea. Valor estable.
+        --   line_match : nivel: 1 durante la primera linea fisica de la linea
+        --                logica irq_line (32 us). video_bus detecta el flanco.
+        irq_line    : in  std_logic_vector(7 downto 0) := x"FF";
+        line_match  : out std_logic;
+        -- COLISION SPRITE <-> SPRITE (Fase 23)
+        --   spr_coll : bit i = el sprite i toco a otro sprite (pixeles opacos
+        --              en el mismo punto) en el frame anterior. Se actualiza al
+        --              empezar el VBLANK y queda estable todo el frame.
+        spr_coll    : out std_logic_vector(31 downto 0);
 
         tmds_c0_p   : out std_logic;
         tmds_c0_n   : out std_logic;
@@ -469,6 +482,25 @@ architecture rtl of video_core is
     signal op_slot : unsigned(3 downto 0) := (others => '0');
     signal op_fx   : std_logic := '0';
     signal lb_n    : unsigned(4 downto 0) := (others => '0');  -- cuantos hay (0..16)
+    -- COLISION SPRITE <-> SPRITE (Fase 23)
+    --   lb_idx : indice en el OAM (0..31) del sprite de cada hueco.
+    --   lb_hit : bit i = el hueco i tiene un pixel OPACO en x0_log (lo mismo
+    --            que usa la Fase 2 para elegir el sprite que se dibuja).
+    --   Si hay 2 o mas, se marcan en la mascara los DOS de menor hueco (con 3
+    --   sprites en el mismo pixel el tercero no se marca en ese pixel).
+    type lb_idx_t is array (0 to NSL-1) of unsigned(4 downto 0);
+    signal lb_idx   : lb_idx_t := (others => (others => '0'));
+    signal lb_hit   : std_logic_vector(NSL-1 downto 0);
+    signal sc_hit_r : std_logic_vector(NSL-1 downto 0) := (others => '0');
+    signal sc_v     : std_logic := '0';
+    signal sc_s1    : unsigned(4 downto 0) := (others => '0');
+    signal sc_s2    : unsigned(4 downto 0) := (others => '0');
+    signal sc_acc   : std_logic_vector(31 downto 0) := (others => '0');
+    signal sc_out   : std_logic_vector(31 downto 0) := (others => '0');
+    signal spr_hit_f: std_logic := '0';   -- STATUS bit 3
+    -- IRQ de linea (Fase 23)
+    signal irq_line_r   : unsigned(7 downto 0) := (others => '1');
+    signal line_match_r : std_logic := '0';
 
     -- Indicador de "line buffer listo": se pone a 1 cuando el barrido del OAM
     -- ha terminado (oam_scan >= 32). Mientras esta a 0, la Fase 2 NO debe leer
@@ -1493,6 +1525,7 @@ begin
                 lb_x(to_integer(lb_n)) <= ev_sx;
                 lb_scale(to_integer(lb_n)) <= ev_scale;
                 lb_pay(to_integer(lb_n))               <= lb_din;
+                lb_idx(to_integer(lb_n(3 downto 0)))   <= oam_scan(4 downto 0);
             end if;
         end if;
     end process;
@@ -1521,25 +1554,112 @@ begin
 
     -- ---- Fase 2: elegir el primer sprite OPACO que cubre el pixel ----
     --   Los comparadores dan el indice; el resto de datos sale de RAM16.
+    --   lb_hit(i) = el hueco i tiene un pixel opaco en x0_log. Lo usan la
+    --   seleccion (aqui) y la colision sprite<->sprite (Fase 23).
     process (x0_log, lb_x, lb_scale, lb_n, lb_ready, lb_op)
         variable d : unsigned(9 downto 0);
         variable p : unsigned(2 downto 0);
     begin
-        lb_pick_ok    <= '0';
-        lb_pick_scale <= '0';
-        lb_sel        <= (others => '0');
-        for i in NSL-1 downto 0 loop      -- el menor indice gana
+        for i in 0 to NSL-1 loop
             d := resize(x0_log, 10) - resize(lb_x(i), 10);
             if lb_scale(i) = '1' then p := d(3 downto 1); else p := d(2 downto 0); end if;
             if lb_ready = '1' and i < to_integer(lb_n) and d(9 downto 4) = 0
                and (lb_scale(i) = '1' or d(3) = '0')
                and lb_op(i)(to_integer(p)) = '1' then
+                lb_hit(i) <= '1';
+            else
+                lb_hit(i) <= '0';
+            end if;
+        end loop;
+    end process;
+
+    process (lb_hit, lb_scale)
+    begin
+        lb_pick_ok    <= '0';
+        lb_pick_scale <= '0';
+        lb_sel        <= (others => '0');
+        for i in NSL-1 downto 0 loop      -- el menor indice gana
+            if lb_hit(i) = '1' then
                 lb_pick_ok    <= '1';
                 lb_pick_scale <= lb_scale(i);
                 lb_sel        <= to_unsigned(i, 4);
             end if;
         end loop;
     end process;
+
+    -- ---- COLISION SPRITE <-> SPRITE (Fase 23) ----
+    --   Etapa 1: registrar lb_hit solo en la zona visible (lineas 0..479 y
+    --            h_cnt < H_VISIBLE; en el margen x0_log se satura en 0/319,
+    --            que repite pixeles reales: no da falsos positivos).
+    --   Etapa 2: si hay 2 o mas huecos opacos, tomar los dos de menor hueco
+    --            y leer su indice de OAM.
+    --   Etapa 3: marcarlos en la mascara del frame.
+    --   Al empezar el VBLANK la mascara pasa a sc_out (lectura) y se limpia.
+    process (clk_pixel)
+        variable h, h2 : unsigned(NSL-1 downto 0);
+        variable i1, i2 : integer range 0 to NSL-1;
+    begin
+        if rising_edge(clk_pixel) then
+            if rst_n = '0' then
+                sc_hit_r  <= (others => '0');
+                sc_v      <= '0';
+                sc_acc    <= (others => '0');
+                sc_out    <= (others => '0');
+                spr_hit_f <= '0';
+            else
+                if v_cnt < V_VISIBLE and h_cnt < H_VISIBLE then
+                    sc_hit_r <= lb_hit;
+                else
+                    sc_hit_r <= (others => '0');
+                end if;
+
+                h  := unsigned(sc_hit_r);
+                h2 := h and (h - 1);          -- quita el bit mas bajo
+                i1 := 0;
+                for i in NSL-1 downto 0 loop
+                    if h(i) = '1' then i1 := i; end if;
+                end loop;
+                i2 := 0;
+                for i in NSL-1 downto 0 loop
+                    if h2(i) = '1' then i2 := i; end if;
+                end loop;
+                if h2 /= 0 then sc_v <= '1'; else sc_v <= '0'; end if;
+                sc_s1 <= lb_idx(i1);
+                sc_s2 <= lb_idx(i2);
+
+                if v_cnt = V_VISIBLE and h_cnt = 0 then
+                    sc_out <= sc_acc;
+                    if sc_acc /= x"00000000" then
+                        spr_hit_f <= '1';
+                    else
+                        spr_hit_f <= '0';
+                    end if;
+                    sc_acc <= (others => '0');
+                elsif sc_v = '1' then
+                    sc_acc(to_integer(sc_s1)) <= '1';
+                    sc_acc(to_integer(sc_s2)) <= '1';
+                end if;
+            end if;
+        end if;
+    end process;
+    spr_coll <= sc_out;
+
+    -- ---- IRQ de linea (Fase 23): nivel durante la linea fisica 2*N ----
+    process (clk_pixel)
+    begin
+        if rising_edge(clk_pixel) then
+            irq_line_r <= unsigned(irq_line);
+            if h_cnt = 0 then
+                if v_cnt < V_VISIBLE and v_cnt(0) = '0' and
+                   v_cnt(9 downto 1) = resize(irq_line_r, 9) then
+                    line_match_r <= '1';
+                else
+                    line_match_r <= '0';
+                end if;
+            end if;
+        end if;
+    end process;
+    line_match <= line_match_r;
     lb_dout      <= lb_pay(to_integer(lb_sel));
     lb_pick_prio <= lb_dout(10);
     lb_pick_fx   <= lb_dout(9);
@@ -1624,13 +1744,18 @@ begin
 
     -- ========================================================================
     -- STATUS: VBLANK / OVERFLOW
-    --   HIT (deteccion de colision de pixeles) se descarto por coste: comparar
-    --   todos los pares de sprites exige cientos de comparadores (>15k LUTs) y
-    --   no cabe. La colision de gameplay se hace por SOFTWARE (comparar las
-    --   coordenadas en RAM), que es lo que hace un juego real.
+    --   La colision sprite<->sprite (SPR_HIT, bit 3) no compara pares de
+    --   sprites: usa lb_hit, los huecos opacos del pixel actual (Fase 23).
     -- ========================================================================
     -- VBLANK: fuera de la zona visible (v_cnt >= V_VISIBLE)
-    vblank_f <= '1' when v_cnt >= V_VISIBLE else '0';
+    --   Registrado (Fase 23): video_bus lo sincroniza para la IRQ de VBLANK y
+    --   un comparador combinacional podria dar glitches al cambiar v_cnt.
+    process (clk_pixel)
+    begin
+        if rising_edge(clk_pixel) then
+            if v_cnt >= V_VISIBLE then vblank_f <= '1'; else vblank_f <= '0'; end if;
+        end if;
+    end process;
 
     -- ========================================================================
     -- OVERFLOW -- DIAGNOSTICO TEMPORAL
@@ -1656,7 +1781,9 @@ begin
     -- bit7 VBLANK | bit6 OVERFLOW | bit5 SOLID_HIT | bit4 READY | bit3..0 rsv
     --   bit5 = '1' si CUALQUIER sprite colisiona con un tile solido (bit 4 del
     --   atributo) durante el frame. Se actualiza una vez por frame (blanking).
-    status_reg <= vblank_f & overflow_f & solid_hit & init_done & "0000";
+    --   bit3 = SPR_HIT: algun sprite toco a otro en el frame anterior
+    --   (Fase 23; la mascara de cuales esta en $D821-$D824).
+    status_reg <= vblank_f & overflow_f & solid_hit & init_done & spr_hit_f & "000";
     status_out <= status_reg;
 
     -- SETUP (Fase 15): ocupado mientras init_done='0' (init de arranque o setup).
