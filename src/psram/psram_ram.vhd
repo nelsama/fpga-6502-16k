@@ -4,8 +4,11 @@
 --   Un acceso por ciclo de CPU (296 ns = 24 clk de 81 MHz):
 --     flanco de subida de cpu_clk -> 3 clk de sincronizacion -> peticion
 --     lectura: dato valido antes de 225 ns | escritura: termina antes de 165 ns
---   La direccion, we y el dato salen de registros de la CPU y son estables
---   cuando se capturan (25 ns o mas despues del flanco).
+--   La direccion, we y el dato salen de registros de la CPU (y de bank_unit,
+--   Fase 25) y son estables cuando se capturan (25 ns o mas despues del
+--   flanco). addr es la direccion fisica: 22 bits, 4 MB del primer chip.
+--   NO retrasar la peticion: con un clk mas (Fase 25, probado en la placa)
+--   la lectura ya no llega a tiempo y el CPU no arranca.
 --
 --   Al configurar la FPGA se pone a cero (2**ZBITS palabras), como arrancaba
 --   la BSRAM. El reset de la placa (S1) NO la borra ni la reinicia.
@@ -25,7 +28,7 @@ entity psram_ram is
         cpu_clk   : in  std_logic;
         sel       : in  std_logic;       -- direccion dentro de la PSRAM
         we        : in  std_logic;
-        addr      : in  std_logic_vector(14 downto 0);
+        addr      : in  std_logic_vector(21 downto 0);
         din       : in  std_logic_vector(7 downto 0);
         dout      : out std_logic_vector(7 downto 0);
         ready     : out std_logic;       -- 1 = puesta a cero terminada
@@ -42,7 +45,7 @@ architecture rtl of psram_ram is
     signal por    : unsigned(7 downto 0) := (others => '0');
     signal rstn   : std_logic := '0';
     signal lk     : std_logic_vector(1 downto 0) := "00";
-    signal cs     : std_logic_vector(2 downto 0) := "000";
+    signal cs     : std_logic_vector(3 downto 0) := "0000";
     signal zcnt   : unsigned(ZBITS downto 0) := (others => '0');
     signal rd, wr, bw, busy : std_logic := '0';
     signal a      : std_logic_vector(21 downto 0) := (others => '0');
@@ -65,7 +68,7 @@ begin
                 rstn <= '1';
             end if;
 
-            cs <= cs(1 downto 0) & cpu_clk;
+            cs <= cs(2 downto 0) & cpu_clk;
 
             if rstn = '0' then
                 rd <= '0';
@@ -86,8 +89,7 @@ begin
             else
                 bw <= '1';
                 if cs(1) = '1' and cs(2) = '0' then
-                    a(14 downto 0) <= addr;
-                    a(21 downto 15) <= (others => '0');
+                    a <= addr;
                     d <= din;
                     rd <= sel and not we and not busy;
                     wr <= sel and we and not busy;
@@ -100,7 +102,7 @@ begin
     end process;
 
     dd   <= d & d;
-    dout <= q(15 downto 8) when addr(0) = '1' else q(7 downto 0);
+    dout <= q(15 downto 8) when a(0) = '1' else q(7 downto 0);   -- byte de la peticion
 
     u_psram : entity work.psram_burst
         generic map (FREQ => 81000000, LATENCY => 3)

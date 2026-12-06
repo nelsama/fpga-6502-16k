@@ -51,3 +51,4 @@ src/asm/*.bin
 src/asm/__pycache__/
 __pycache__/
 sim/hdmi/build/
+sim/bank/build/

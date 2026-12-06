@@ -26,14 +26,15 @@ Computador retro basado en el procesador **MOS 6502** implementado en una [**Sip
 | Colisión sprite↔sprite | por software | **por hardware, píxel a píxel** (`$D821`-`$D824`) |
 | Multiplicar y dividir | por software | **multiplicador/divisor 16 bits** (`$C050`-`$C05F`) |
 | Fundido de pantalla | reescribiendo paletas | **fundido a negro o a blanco por hardware** (`$D825`) |
+| Memoria | 32 KB | **+ 4 MB de PSRAM por bancos**: ventana de 4 KB en `$E000` y puerto (`$C060`-`$C06F`) |
 
 **Recursos de la FPGA:**
 
 | Recurso | Uso | Total |
 |---|---:|---:|
-| Lógica (LUT + ALU + RAM16) | 6141 (72 %) | 8640 |
-| Registros | 3316 (49 %) | 6771 |
-| CLS | 3815 (89 %) | 4320 |
+| Lógica (LUT + ALU + RAM16) | 6341 (74 %) | 8640 |
+| Registros | 3359 (50 %) | 6771 |
+| CLS | 3842 (89 %) | 4320 |
 | BSRAM | 24 (93 %) | 26 |
 | DSP | 2,5 | 10 |
 | PLL | 2 | 2 |
@@ -42,7 +43,8 @@ Los programas anteriores funcionan sin cambios en los registros. Cambia lo que s
 los sprites 13.º a 16.º de una línea y los huecos de un sprite dejan ver el de detrás. Además,
 `OVERFLOW` (`$D803` bit 6) se activa al llegar a 16 sprites en una línea. La tabla por línea
 arranca apagada y la OAM sombra solo se copia si se escribe `$D81D`. Las IRQ de vídeo arrancan
-apagadas y el fundido en 0: un programa que no los usa no nota ningún cambio.
+apagadas y el fundido en 0: un programa que no los usa no nota ningún cambio. Los bancos de
+PSRAM ocupan zonas que antes estaban vacías (`$C060`-`$C06F` y `$E000`-`$EFFF`).
 
 ## 🏗️ Arquitectura del Sistema
 
@@ -92,9 +94,11 @@ apagadas y el fundido en 0: un programa que no los usa no nota ningún cambio.
 | `$C030 - $C03F` | 16 bytes | **Timer de precisión** |
 | `$C040 - $C047` | 8 bytes | **SPI Master** (SD Card) |
 | `$C050 - $C05F` | 16 bytes | **Multiplicador/divisor** (16×16 → 32, 16/16 con resto) |
+| `$C060 - $C06F` | 16 bytes | **Bancos de PSRAM** (banco de la ventana, puntero de 22 bits y datos) |
 | `$D400 - $D41F` | 32 bytes | **SID 6581** (compatible C64) |
 | `$D800 - $D825` | 38 bytes | **Vídeo** (VRAM indirecta + registros + tabla por línea + commit de la OAM + IRQ + colisión + fundido) |
 | `$D900 - $D99F` | 160 bytes | **OAM sombra** (lectura y escritura) |
+| `$E000 - $EFFF` | 4 KB | **Ventana a la PSRAM** (4 MB en 1024 bancos de 4 KB) |
 | `$FFFA - $FFFF` | 6 bytes | **Vectores** (mapeados a ROM $BFFA-$BFFF) |
 
 ### Registros de Video
@@ -336,6 +340,23 @@ con registros locales ($C044, $C045)
 
 Con signo, el cociente y el resto siguen a C. Dividir por 0 da Q = `$FFFF` y R = A.
 Detalles y ejemplos en el manual, §2.7.
+
+### Bancos de PSRAM (`$C060`-`$C06F` y `$E000`-`$EFFF`)
+
+`src/psram/bank_unit.vhd`: la PSRAM de la placa tiene 4 MB y la RAM del CPU solo usaba
+32 KB. Ahora el resto se alcanza por una **ventana** de 4 KB en `$E000`-`$EFFF` (siempre
+activa) o por un **puerto** con puntero de 22 bits que avanza solo. Sin esperas: un
+acceso por ciclo de CPU, como la RAM normal.
+
+| Dirección | Registro | Tipo | Descripción |
+|-----------|----------|------|-------------|
+| `$C060/$C061` | BK_WIN | R/W | Banco de la ventana (10 bits, 0-1023; reset 8) |
+| `$C063-$C065` | PS_PTR | R/W | Puntero del puerto (22 bits; reset 0) |
+| `$C066` | PS_DATA | R/W | Byte en el puntero; después puntero + 1 |
+| `$C067` | PS_PEEK | R/W | Byte en el puntero, sin moverlo |
+
+Los bancos 0-7 son la RAM normal; los datos van del banco 8 (`$008000`) en adelante.
+Detalles y ejemplos en el manual, §2.8.
 
 ### Registros SID 6581 (Compatible C64)
 
@@ -588,6 +609,8 @@ El SID es mono: suena igual por los dos canales. Para monitores solo DVI, genér
   El monitor (v3.6.0) reenvía la IRQ por un vector en RAM (`$077E`).
 - **Fundido por hardware** (`$D825`): 16 niveles a negro o a blanco sobre toda la imagen,
   sin tocar las paletas; cambia en el VBLANK.
+- **4 MB de PSRAM por bancos** (`$C060`-`$C06F`): ventana de 4 KB en `$E000` y puerto con
+  puntero que avanza solo, para datos que no caben en los 32 KB (animaciones, niveles).
 - **Setup de hardware** (`$D816`): limpia toda la VRAM y re-expande la fuente de
   texto en ~184 µs, para cambiar de pantalla sin hacerlo celda a celda.
 - **Estados en STATUS** (`$D803`): VBLANK, SPRITE_OVERFLOW, SOLID_HIT, VIDEO_READY, SPR_HIT.

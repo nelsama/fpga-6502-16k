@@ -149,6 +149,7 @@ architecture arch of Board is
     -- PSRAM: RAM del CPU en $0800-$7FFF
     signal psram_sel  : std_logic;
     signal psram_q    : std_logic_vector(7 downto 0);
+    signal psram_addr : std_logic_vector(21 downto 0);   -- direccion fisica (Fase 25)
 
 
 begin
@@ -615,8 +616,19 @@ begin
         dout => ram_data_bus
     );
 
-    -- RAM en PSRAM: $0800-$7FFF, sin wait-states
-    psram_sel <= '1' when addr_bus(15) = '0' and addr_bus(14 downto 11) /= "0000" else '0';
+    -- RAM en PSRAM: $0800-$7FFF, sin wait-states. Los bancos (Fase 25,
+    -- $C060-$C06F) eligen la direccion fisica: ventana $E000-$EFFF y puerto.
+    bank_interface : entity work.bank_unit
+    port map(
+        cpu_clk=>cpu_clk,
+        rst_n=>reset,
+        cpu_addr=>addr_bus,
+        cpu_dout=>cpu_dout,
+        cpu_rw=>r_w,
+        cpu_data_out=>data_bus,
+        ps_sel=>psram_sel,
+        ps_addr=>psram_addr
+    );
 
     psram: entity work.psram_ram
     port map (
@@ -626,7 +638,7 @@ begin
         cpu_clk   => cpu_clk,
         sel       => psram_sel,
         we        => not r_w,
-        addr      => addr_bus(14 downto 0),
+        addr      => psram_addr,
         din       => cpu_dout,
         dout      => psram_q,
         ready     => open,

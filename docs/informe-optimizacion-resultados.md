@@ -488,3 +488,56 @@ aleatorios (VRAM, OAM, paletas, scroll, bandas, setup; 32 sprites):
 **Probado en la placa** (2026-12-05): `examples/fade` de la librería (fundido a negro y a
 blanco con 16 bolas moviéndose sin parar, 60 frames por segundo) se ve bien, y
 `examples/irqmath` da lo mismo que en la Fase 23.
+
+## 15. Bancos de PSRAM: 4 MB (Fase 25)
+
+La PSRAM de la Tang Nano 9K tiene dos chips de 4 MB y la RAM del CPU (`$0800-$7FFF`) solo
+usaba 32 KB del primero. `src/psram/bank_unit.vhd` calcula la dirección física de 22 bits
+de cada ciclo:
+
+- `$0800-$7FFF` → la misma (los bancos 0-7 siguen siendo la RAM normal).
+- `$E000-$EFFF` → `BK_WIN * 4096 + (dir AND $FFF)`: ventana de 4 KB, siempre activa.
+- `$C066/$C067` → `PS_PTR`; `$C066` le suma 1 al terminar el ciclo.
+
+**Por qué en `$E000`.** La primera idea era `$6000-$7FFF` con un bit para encenderla, pero
+ahí está la pila de cc65 (`$7E00-$7FFF`): con la ventana encendida cualquier función de C
+con parámetros se rompería. `$E000-$EFFF` no la decodificaba nadie (`Data_bus_mux` deja
+el bus en Z), así que la ventana puede estar siempre activa y no le quita RAM a nadie.
+`$F000-$FFFF` no sirve: los vectores `$FFFA-$FFFF` se leen de la ROM.
+
+**Temporización.** Los registros van en el flanco de subida de `cpu_clk`, el mismo que
+cambia la dirección del CPU: el puntero ya vale +1 en el ciclo siguiente. `psram_ram`
+ahora recibe 22 bits en lugar de 15 y toma el byte de la lectura del bit 0 registrado de
+la petición. La captura en el dominio de 81 MHz sigue 3 ciclos después del flanco
+(≥ 25 ns), aunque la dirección pase ahora por un multiplexor más (unos pocos ns).
+
+**Lo que no funcionó:** para dar margen al multiplexor probé capturar un ciclo más tarde
+(4 en vez de 3). En la placa el CPU no llegó ni a imprimir el monitor: con ese ciclo de
+más la lectura ya no termina antes del flanco del CPU. El margen de lectura de la PSRAM
+es menor de lo que sugería el comentario de `psram_ram` (que ahora lo advierte). Ese cruce
+de dominios es asíncrono en el SDC: el tiempo estático no lo ve, solo la placa.
+
+| Recurso | Fase 24 | Fase 25 |
+|---|---:|---:|
+| Logic | 6141 (72 %) | **6341 (74 %)** |
+| Register | 3316 (49 %) | **3359 (50 %)** |
+| CLS | 3815 (89 %) | **3842 (89 %)** |
+| BSRAM | 24 / 26 | 24 / 26 |
+
+Sin slack negativo. Fmax: `pix` 35,75 MHz (27), `cpuclk` 26,97 MHz (3,375), `mem`
+101,1 MHz (81).
+
+**Verificación:**
+
+- GHDL (`sim/bank/tb_bank.vhd`): direcciones físicas de la RAM, la ventana (reset en el
+  banco 8, banco 1000, bordes `$DFFF`/`$F000`/vectores), lectura de los registros,
+  `PEEK` sin avance, `DATA` con avance y vuelta de `$3FFFFF` a 0, reset. 0 errores.
+- Emulador (`test_perif`, `test_fase25`) con el mismo comportamiento.
+- `examples/psram` de la librería en el emulador: firma en los 1016 bancos libres
+  (puerto → ventana y ventana → puerto), 256 KB de datos escritos a 207 KB/s y releídos,
+  bancos 0-7 = RAM normal, y una película de 128 fotogramas (150 KB) reproducida desde la
+  PSRAM a 60 fps sin perder frames.
+
+**Probado en la placa** (2026-12-06, bitstream cargado en SRAM con `programmer_cli`):
+`examples/psram` da exactamente lo mismo que en el emulador: registros, 1016 bancos y
+256 KB sin errores, 207 KB/s escribiendo, y la película a 60 fps con 0 frames perdidos.

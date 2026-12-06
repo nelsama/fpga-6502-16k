@@ -332,9 +332,11 @@ Comparación: NES = 25, C64 = 16, Master System = 32.
 | `$C030–$C03F` | 16 B | Timer | Existente |
 | `$C040–$C047` | 8 B | SPI | Existente |
 | **`$C050–$C05F`** | **16 B** | **Multiplicador/divisor (Fase 23, manual §2.7)** | **NUEVO** |
+| **`$C060–$C06F`** | **16 B** | **Bancos de PSRAM: banco de la ventana, puntero y datos (Fase 25, manual §2.8)** | **NUEVO** |
 | `$D400–$D41F` | 32 B | SID | Existente |
 | **`$D800–$D87F`** | **128 B** | **Vídeo** | **NUEVO** |
 | **`$D900–$D99F`** | **160 B** | **OAM sombra (lectura y escritura)** | **NUEVO** |
+| **`$E000–$EFFF`** | **4 KB** | **Ventana a la PSRAM de 4 MB (banco de `$C060/$C061`, Fase 25)** | **NUEVO** |
 | `$FFFA–$FFFF` | 6 B | Vectores | Existente |
 
 ### 5.2 Registros de vídeo (IMPLEMENTADOS)
