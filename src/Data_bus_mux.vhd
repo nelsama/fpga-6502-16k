@@ -95,13 +95,15 @@ begin
 
             elsif ((addr_in = x"D803" or addr_in = x"D817" or
                     (addr_unsigned >= x"D820" and addr_unsigned <= x"D824") or
-                    (addr_in(15 downto 8) = x"D9" and unsigned(addr_in(7 downto 0)) < 160))
+                    addr_in = x"D826" or addr_in = x"D827" or
+                    (addr_in(15 downto 8) = x"D9" and unsigned(addr_in(7 downto 0)) < 240))
                    and r_w='1') then
                 -- Registros de LECTURA del video:
                 --   $D803 STATUS (VBLANK/OVERFLOW/HIT/READY/SPR_HIT)
                 --   $D817 STATUS del SETUP (bit0=BUSY, bit4=READY)
                 --   $D820 IRQ_STAT, $D821-$D824 SPR_COLL (Fase 23)
-                --   $D900-$D99F OAM sombra
+                --   $D826-$D827 SPR_COLL de los sprites 32-47 (Fase 26)
+                --   $D900-$D9EF OAM sombra (48 sprites)
                 -- video_bus selecciona cual segun la direccion.
                 data_bus_out <= video_data_bus_in;
 

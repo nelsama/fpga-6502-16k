@@ -131,12 +131,16 @@ entity video_bus is
         ls_addr_out  : out std_logic_vector(8 downto 0); -- tabla(1) & linea(8)
         ls_data_out  : out std_logic_vector(10 downto 0);
 
-        -- OAM SOMBRA (Fase 22)
-        --   $D900-$D99F (W): 160 bytes = 32 sprites x 5 campos, mismo formato
+        -- OAM SOMBRA (Fase 22; 48 sprites desde la Fase 26)
+        --   $D900-$D9EF (W): 240 bytes = 48 sprites x 5 campos, mismo formato
         --                    que la OAM. Lectura y escritura (LDA, STA, INC...).
         --   $D81D       (W): escribir cualquier valor pide COPIAR la sombra a
         --                    la OAM; video_core la hace al empezar el siguiente
-        --                    VBLANK (160 ciclos de pixel, ~6 us).
+        --                    VBLANK (160 o 240 ciclos de pixel, 6-9 us).
+        --   oam_ext_out: 1 = el CPU escribio en $D9A0-$D9EF (sprites 32-47)
+        --                desde el ultimo reset o SETUP: la copia lleva los 240
+        --                bytes. Con 0 lleva 160, y los sprites 32-47 siguen
+        --                ocultos para un programa de 32 sprites.
         --   La sombra es un BSRAM de doble puerto: puerto A en clk_sys (CPU,
         --   lectura y escritura, como la ROM) y puerto B en clk_vid (lectura de
         --   video_core para la copia, por sh_raddr/sh_rdata). La lectura del
@@ -144,6 +148,7 @@ entity video_bus is
         sh_raddr        : in  std_logic_vector(7 downto 0) := (others => '0');
         sh_rdata        : out std_logic_vector(7 downto 0);
         oam_commit_out  : out std_logic;                 -- pulso (dominio video)
+        oam_ext_out     : out std_logic;                 -- nivel (dominio CPU)
 
         -- IRQ DE VIDEO (Fase 23)
         --   $D81E IRQ_CTRL (W): bit0 = IRQ al empezar el VBLANK, bit1 = IRQ de
@@ -158,9 +163,10 @@ entity video_bus is
         vid_irq        : out std_logic;                  -- 1 = pide IRQ
 
         -- COLISION SPRITE <-> SPRITE (Fase 23)
-        --   $D821-$D824 SPR_COLL (R): mascara de 32 bits del frame anterior
-        --   ($D821 = sprites 0-7 ... $D824 = sprites 24-31; bit = sprite & 7).
-        spr_coll_in    : in  std_logic_vector(31 downto 0) := (others => '0');
+        --   $D821-$D824 SPR_COLL (R): mascara de los sprites 0-31 del frame
+        --   anterior ($D821 = sprites 0-7 ... $D824 = sprites 24-31; bit =
+        --   sprite & 7). $D826-$D827 (Fase 26): sprites 32-39 y 40-47.
+        spr_coll_in    : in  std_logic_vector(47 downto 0) := (others => '0');
 
         -- FUNDIDO (Fase 24)
         --   $D825 FADE (W): bits 3:0 = nivel (0 = normal, 15 = negro o blanco),
@@ -266,12 +272,13 @@ architecture rtl of video_bus is
     signal ls_addr_v, ls_addr_v2 : std_logic_vector(8 downto 0) := (others => '0');
     signal ls_data_v, ls_data_v2 : std_logic_vector(10 downto 0) := (others => '0');
 
-    -- OAM SOMBRA ($D900-$D99F) y peticion de copia ($D81D)
+    -- OAM SOMBRA ($D900-$D9EF) y peticion de copia ($D81D)
     type shadow_t is array (0 to 255) of std_logic_vector(7 downto 0);
     signal shadow     : shadow_t;
     attribute syn_ramstyle : string;
     attribute syn_ramstyle of shadow : signal is "block_ram";
-    signal sh_sel     : std_logic;              -- direccion en $D900-$D99F
+    signal sh_sel     : std_logic;              -- direccion en $D900-$D9EF
+    signal oam_ext_r  : std_logic := '0';       -- escrita la sombra 32-47
     signal sh_we      : std_logic;              -- escritura del CPU en la sombra
     signal sh_cpu_q   : std_logic_vector(7 downto 0) := (others => '0');
     signal cm_req     : std_logic := '0';       -- toggle en clk_sys
@@ -284,9 +291,9 @@ architecture rtl of video_bus is
     signal irq_pend   : std_logic_vector(1 downto 0) := (others => '0');
     signal vb_s1, vb_s2, vb_s3 : std_logic := '0';   -- VBLANK (status_in(7))
     signal ln_s1, ln_s2, ln_s3 : std_logic := '0';   -- line_match_in
-    signal coll_r     : std_logic_vector(31 downto 0) := (others => '0');
+    signal coll_r     : std_logic_vector(47 downto 0) := (others => '0');
     signal irq_q      : std_logic_vector(7 downto 0);
-    signal irq_sel    : std_logic;                      -- $D820-$D824 (lectura)
+    signal irq_sel    : std_logic;                -- $D820-$D824, $D826-$D827
 
 begin
 
@@ -635,8 +642,21 @@ begin
     --   ultima. Lectura: el dato registrado a mitad del ciclo del CPU lo toma
     --   Data_bus_mux en el flanco de bajada siguiente (mismo camino que la ROM).
     sh_sel <= '1' when cpu_addr(15 downto 8) = x"D9" and
-                       unsigned(cpu_addr(7 downto 0)) < 160 else '0';
+                       unsigned(cpu_addr(7 downto 0)) < 240 else '0';
     sh_we  <= sh_sel and not cpu_rw;
+    -- Sombra de los sprites 32-47 en uso: la marca la primera escritura en
+    -- $D9A0-$D9EF y la borran el reset y el SETUP ($D816).
+    process (clk_sys)
+    begin
+        if rising_edge(clk_sys) then
+            if rst_n = '0' or (cpu_rw = '0' and is_vid_setup = '1') then
+                oam_ext_r <= '0';
+            elsif sh_we = '1' and unsigned(cpu_addr(7 downto 0)) >= 160 then
+                oam_ext_r <= '1';
+            end if;
+        end if;
+    end process;
+    oam_ext_out <= oam_ext_r;
     process (clk_sys)
     begin
         if rising_edge(clk_sys) then
@@ -710,13 +730,16 @@ begin
     irq_line_out <= irq_line_r;
     vid_irq <= (irq_pend(0) and irq_en_r(0)) or (irq_pend(1) and irq_en_r(1));
 
-    irq_sel <= '1' when unsigned(cpu_addr) >= 16#D820# and unsigned(cpu_addr) <= 16#D824# else '0';
+    irq_sel <= '1' when (unsigned(cpu_addr) >= 16#D820# and unsigned(cpu_addr) <= 16#D824#) or
+                        cpu_addr = x"D826" or cpu_addr = x"D827" else '0';
     with cpu_addr select irq_q <=
         "000000" & irq_pend      when x"D820",
         coll_r(7 downto 0)       when x"D821",
         coll_r(15 downto 8)      when x"D822",
         coll_r(23 downto 16)     when x"D823",
-        coll_r(31 downto 24)     when others;
+        coll_r(31 downto 24)     when x"D824",
+        coll_r(39 downto 32)     when x"D826",
+        coll_r(47 downto 40)     when others;
 
     -- ========================================================================
     -- Salidas hacia el motor de video

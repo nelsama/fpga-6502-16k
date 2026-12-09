@@ -133,11 +133,16 @@ entity video_core is
         ls_addr     : in std_logic_vector(8 downto 0) := (others => '0');
         ls_data     : in std_logic_vector(10 downto 0) := (others => '0');
 
-        -- OAM SOMBRA (Fase 22, $D900-$D99F y $D81D en video_bus)
+        -- OAM SOMBRA (Fase 22, $D900-$D9EF y $D81D en video_bus)
         --   oam_commit : pulso: copiar la sombra a la OAM en el siguiente VBLANK.
-        --   sh_raddr   : direccion de lectura de la sombra (0..159).
+        --   oam_ext    : 1 = el CPU escribio en la sombra de los sprites 32-47
+        --                ($D9A0-$D9EF) desde el ultimo reset o SETUP: la copia
+        --                lleva 240 bytes. Con 0 lleva 160, como en el core de
+        --                32 sprites (Fase 26). Nivel casi estatico de clk_sys.
+        --   sh_raddr   : direccion de lectura de la sombra (0..239).
         --   sh_rdata   : dato de la sombra (1 ciclo de latencia).
         oam_commit  : in  std_logic := '0';
+        oam_ext     : in  std_logic := '0';
         sh_raddr    : out std_logic_vector(7 downto 0);
         sh_rdata    : in  std_logic_vector(7 downto 0) := (others => '0');
 
@@ -148,10 +153,10 @@ entity video_core is
         irq_line    : in  std_logic_vector(7 downto 0) := x"FF";
         line_match  : out std_logic;
         -- COLISION SPRITE <-> SPRITE (Fase 23)
-        --   spr_coll : bit i = el sprite i toco a otro sprite (pixeles opacos
-        --              en el mismo punto) en el frame anterior. Se actualiza al
-        --              empezar el VBLANK y queda estable todo el frame.
-        spr_coll    : out std_logic_vector(31 downto 0);
+        --   spr_coll : bit i = el sprite i (0..47) toco a otro sprite (pixeles
+        --              opacos en el mismo punto) en el frame anterior. Se
+        --              actualiza al empezar el VBLANK y queda estable todo el frame.
+        spr_coll    : out std_logic_vector(47 downto 0);
         -- FUNDIDO (Fase 24, registro $D825 en video_bus). Valor estable.
         --   fade(3:0) = nivel N (0 = imagen normal, 15 = todo negro o blanco)
         --   fade(4)   = 0 fundido a negro, 1 fundido a blanco
@@ -409,18 +414,21 @@ architecture rtl of video_core is
 
     -- ========================================================================
     -- OAM EN RAM DISTRIBUIDA (RAM16) -- no consume BSRAM
-    --   32 sprites de 8x8. Cada sprite ocupa 5 bytes:
+    --   48 sprites de 8x8 (Fase 26; antes 32). Cada sprite ocupa 5 bytes:
     --     +0 X (0..255), +1 Y (0..255), +2 TILE, +3 FLAGS, +4 COLL_POINT
     --   FLAGS: bit7 FLIP_Y, bit6 FLIP_X, bit5 PRIO, bit4 SCALE2X, bits3:0 PALETA.
     --   COLL_POINT: punto de colision sprite<->tile. byte = dy(7:4) & dx(3:0)?
     --               Se usa offset libre: bits 2:0 = dx (0..7), bits 5:3 = dy (0..7).
-    --   Un banco de 32 entradas por campo, con una copia por puerto de lectura.
+    --   Un banco de 48 entradas por campo, con una copia por puerto de lectura.
     --   OJO: como array lineal de 160 bytes Gowin lo duplicaba en FF y RAM16.
+    --   Los sprites 32-47 (direcciones 160-239) son nuevos: el reset y el
+    --   SETUP los ocultan (Y = $FF), asi un programa de 32 sprites no los ve.
     -- ========================================================================
-    type oam8_t is array (0 to 31) of std_logic_vector(7 downto 0);
-    type oam7_t is array (0 to 31) of std_logic_vector(6 downto 0);
-    type oam6_t is array (0 to 31) of std_logic_vector(5 downto 0);
-    type oam2_t is array (0 to 31) of std_logic_vector(1 downto 0);
+    constant NSPR : integer := 48;
+    type oam8_t is array (0 to NSPR-1) of std_logic_vector(7 downto 0);
+    type oam7_t is array (0 to NSPR-1) of std_logic_vector(6 downto 0);
+    type oam6_t is array (0 to NSPR-1) of std_logic_vector(5 downto 0);
+    type oam2_t is array (0 to NSPR-1) of std_logic_vector(1 downto 0);
     -- (attribute syn_ramstyle declarado junto a las paletas)
     -- copia A: puerto de lectura del evaluador de sprites (indice oam_scan)
     signal oa_x : oam8_t := (others => (others => '0'));
@@ -441,25 +449,31 @@ architecture rtl of video_core is
     signal ob_c : oam6_t := (others => (others => '0'));
     attribute syn_ramstyle of ob_c : signal is "distributed_ram";
     signal oam_we    : std_logic;
-    signal oam_spr   : unsigned(4 downto 0);   -- vid_addr / 5
+    signal oam_spr   : unsigned(5 downto 0);   -- vid_addr / 5
     signal oam_fld   : unsigned(2 downto 0);   -- vid_addr mod 5
-    -- Escritura FINAL del OAM: la del CPU ($D800-$D802) o la de la copia de la
-    -- OAM sombra (que tiene prioridad mientras dura).
+    -- Escritura FINAL del OAM: la del CPU ($D800-$D802), la de la copia de la
+    -- OAM sombra (que tiene prioridad mientras dura) o, durante el reset y el
+    -- SETUP, la que oculta los sprites 32-47.
     signal oam_we_w  : std_logic;
-    signal oam_spr_w : unsigned(4 downto 0);
+    signal oam_spr_w : unsigned(5 downto 0);
     signal oam_fld_w : unsigned(2 downto 0);
     signal oam_d_w   : std_logic_vector(7 downto 0);
+    signal hide_we   : std_logic;
     -- COPIA DE LA OAM SOMBRA (Fase 22): pendiente -> al entrar en el VBLANK
-    -- recorre los 160 bytes (1 por ciclo; la sombra entrega el dato al ciclo
-    -- siguiente, por eso la escritura va retrasada 1 ciclo).
+    -- recorre los 160 bytes, o 240 con oam_ext (1 por ciclo; la sombra
+    -- entrega el dato al ciclo siguiente, por eso la escritura va retrasada
+    -- 1 ciclo).
     signal cm_pend   : std_logic := '0';
     signal cm_act    : std_logic := '0';
     signal cm_idx    : unsigned(7 downto 0) := (others => '0');
-    signal cm_spr    : unsigned(4 downto 0) := (others => '0');
+    signal cm_spr    : unsigned(5 downto 0) := (others => '0');
     signal cm_fld    : unsigned(2 downto 0) := (others => '0');
     signal cm_we     : std_logic := '0';
-    signal cm_spr_d  : unsigned(4 downto 0) := (others => '0');
+    signal cm_spr_d  : unsigned(5 downto 0) := (others => '0');
     signal cm_fld_d  : unsigned(2 downto 0) := (others => '0');
+    signal cm_last   : unsigned(7 downto 0) := to_unsigned(159, 8);
+    signal ext_s1    : std_logic := '0';
+    signal ext_s2    : std_logic := '0';
     -- ========================================================================
     -- LINE BUFFER DE SPRITES (hasta 16 sprites por linea)
     --   Durante el blank se recolectan los sprites que cruzan la linea; luego,
@@ -494,20 +508,20 @@ architecture rtl of video_core is
     signal op_fx   : std_logic := '0';
     signal lb_n    : unsigned(4 downto 0) := (others => '0');  -- cuantos hay (0..16)
     -- COLISION SPRITE <-> SPRITE (Fase 23)
-    --   lb_idx : indice en el OAM (0..31) del sprite de cada hueco.
+    --   lb_idx : indice en el OAM (0..47) del sprite de cada hueco.
     --   lb_hit : bit i = el hueco i tiene un pixel OPACO en x0_log (lo mismo
     --            que usa la Fase 2 para elegir el sprite que se dibuja).
     --   Si hay 2 o mas, se marcan en la mascara los DOS de menor hueco (con 3
     --   sprites en el mismo pixel el tercero no se marca en ese pixel).
-    type lb_idx_t is array (0 to NSL-1) of unsigned(4 downto 0);
+    type lb_idx_t is array (0 to NSL-1) of unsigned(5 downto 0);
     signal lb_idx   : lb_idx_t := (others => (others => '0'));
     signal lb_hit   : std_logic_vector(NSL-1 downto 0);
     signal sc_hit_r : std_logic_vector(NSL-1 downto 0) := (others => '0');
     signal sc_v     : std_logic := '0';
-    signal sc_s1    : unsigned(4 downto 0) := (others => '0');
-    signal sc_s2    : unsigned(4 downto 0) := (others => '0');
-    signal sc_acc   : std_logic_vector(31 downto 0) := (others => '0');
-    signal sc_out   : std_logic_vector(31 downto 0) := (others => '0');
+    signal sc_s1    : unsigned(5 downto 0) := (others => '0');
+    signal sc_s2    : unsigned(5 downto 0) := (others => '0');
+    signal sc_acc   : std_logic_vector(NSPR-1 downto 0) := (others => '0');
+    signal sc_out   : std_logic_vector(NSPR-1 downto 0) := (others => '0');
     signal spr_hit_f: std_logic := '0';   -- STATUS bit 3
     -- IRQ de linea (Fase 23)
     signal irq_line_r   : unsigned(7 downto 0) := (others => '1');
@@ -533,13 +547,18 @@ architecture rtl of video_core is
     signal h_tx1, h_tx2, v_tx1, v_tx2   : unsigned(9 downto 0) := (others => '0');
 
     -- Indicador de "line buffer listo": se pone a 1 cuando el barrido del OAM
-    -- ha terminado (oam_scan >= 32). Mientras esta a 0, la Fase 2 NO debe leer
-    -- el buffer (contiene datos de la linea anterior / basura).
+    -- ha terminado (oam_scan >= NSPR). Mientras esta a 0, la Fase 2 NO debe
+    -- leer el buffer (contiene datos de la linea anterior / basura).
     signal lb_ready : std_logic := '0';
 
-    -- Barrido del OAM para llenar el line buffer
+    -- Barrido del OAM para llenar el line buffer. Fase 26: ocurre al final de
+    -- la linea fisica ANTERIOR, en el margen derecho (h_cnt = SCAN_H ..
+    -- SCAN_H+48), y evalua la linea logica de la linea fisica siguiente.
+    -- Antes iba en h_cnt = 1..32, que con 48 sprites no cabia en el margen
+    -- izquierdo (el pixel 0 se pide en h_cnt = 40).
+    constant SCAN_H : integer := 684;   -- el margen empieza en 680
     signal lb_slot  : unsigned(3 downto 0) := (others => '0');
-    signal oam_scan : unsigned(5 downto 0) := (others => '0');  -- 0..32
+    signal oam_scan : unsigned(5 downto 0) := (others => '0');  -- 0..48
 
     -- Seleccion durante el barrido visible: se elige el sprite de mayor
     -- prioridad (menor indice en el line buffer) que cubre el pixel actual.
@@ -569,14 +588,14 @@ architecture rtl of video_core is
 
     -- ========================================================================
     -- COLISION SPRITE <-> TILE SOLIDO (punto = COLL_POINT del OAM)
-    --   Durante el blanking vertical se recorren los 32 sprites y, para cada
+    --   Durante el blanking vertical se recorren los 48 sprites y, para cada
     --   uno, se lee el atributo de la celda donde cae su punto de colision
     --   (byte +4 del OAM, campo COLL_POINT). Si el bit 4 del atributo (SOLIDO)
     --   esta a 1, se marca el flag de colision de ese sprite.
     --   NOTA: el centro del sprite solo es el caso COLL_POINT = $24.
     -- ========================================================================
     signal coll_phase    : integer range 0 to 1 := 0;   -- 0=idle, 1=barrido
-    signal coll_idx      : unsigned(5 downto 0) := (others => '0');  -- 0..32
+    signal coll_idx      : unsigned(5 downto 0) := (others => '0');  -- 0..48
     signal coll_addr     : unsigned(10 downto 0) := (others => '0');
     signal coll_pending  : std_logic := '0';    -- lectura de atributo en curso
     signal attr_rd_addr  : unsigned(10 downto 0) := (others => '0');
@@ -1161,7 +1180,7 @@ begin
     --     "01" atributos -> escritura del byte
     --     "10" patrones fondo -> pat_hi=0 retiene plano 0, pat_hi=1 escribe
     --                             la palabra completa (16 bits)
-    --     "11" vid_spr=0  -> OAM (registros, indice = vid_addr[5:0])
+    --     "11" vid_spr=0  -> OAM (indice = vid_addr[7:0], 0..239)
     --     "11" vid_spr=1  -> patrones de sprite: pat_hi=0 retiene plano 0,
     --                        pat_hi=1 escribe la palabra completa
     -- ========================================================================
@@ -1170,25 +1189,33 @@ begin
         variable h, sum, q5 : integer range 0 to 127;
     begin
         -- a = 16h+l  ->  a/5 = 3h + (h+l)/5 ;  a mod 5 = (h+l) mod 5
+        --   (a <= 239: h <= 14, h+l <= 29)
         h   := to_integer(unsigned(vid_addr(7 downto 4)));
         sum := h + to_integer(unsigned(vid_addr(3 downto 0)));
-        if    sum >= 20 then q5 := 4;
+        if    sum >= 25 then q5 := 5;
+        elsif sum >= 20 then q5 := 4;
         elsif sum >= 15 then q5 := 3;
         elsif sum >= 10 then q5 := 2;
         elsif sum >= 5  then q5 := 1;
         else                 q5 := 0;
         end if;
         oam_fld <= resize(to_unsigned(sum, 5) - to_unsigned(q5 * 5, 5), 3);
-        oam_spr <= resize(to_unsigned(h * 3 + q5, 7), 5);
+        oam_spr <= resize(to_unsigned(h * 3 + q5, 7), 6);
     end process;
     oam_we <= '1' when rst_n = '1' and vid_we = '1' and init_done = '1'
                    and vid_area = "11" and vid_spr = '0'
-                   and unsigned(vid_addr(7 downto 5)) < 5 else '0';
+                   and unsigned(vid_addr(7 downto 0)) < 240 else '0';
+    -- Ocultar los sprites 32-47 (Fase 26): en los 16 primeros ciclos de la
+    -- secuencia de init (reset y SETUP) se escribe Y = $FF en cada uno. Los
+    -- sprites 0-31 no se tocan, como siempre.
+    hide_we <= '1' when init_done = '0' and init_phase = 0 and init_cnt < 16 else '0';
     -- Copia de la OAM sombra (Fase 22)
     sh_raddr <= std_logic_vector(cm_idx);
     process (clk_pixel)
     begin
         if rising_edge(clk_pixel) then
+            ext_s1 <= oam_ext;
+            ext_s2 <= ext_s1;
             if rst_n = '0' then
                 cm_pend <= '0';
                 cm_act  <= '0';
@@ -1202,7 +1229,7 @@ begin
                 cm_spr_d <= cm_spr;
                 cm_fld_d <= cm_fld;
                 if cm_act = '1' then
-                    if cm_idx = 159 then
+                    if cm_idx = cm_last then
                         cm_act <= '0';
                     else
                         cm_idx <= cm_idx + 1;
@@ -1221,15 +1248,26 @@ begin
                     cm_idx  <= (others => '0');
                     cm_spr  <= (others => '0');
                     cm_fld  <= (others => '0');
+                    if ext_s2 = '1' then
+                        cm_last <= to_unsigned(239, 8);
+                    else
+                        cm_last <= to_unsigned(159, 8);
+                    end if;
                 end if;
             end if;
         end if;
     end process;
 
-    oam_we_w  <= '1'      when cm_we = '1' else oam_we;
-    oam_spr_w <= cm_spr_d when cm_we = '1' else oam_spr;
-    oam_fld_w <= cm_fld_d when cm_we = '1' else oam_fld;
-    oam_d_w   <= sh_rdata when cm_we = '1' else vid_data;
+    oam_we_w  <= '1'      when cm_we = '1' or hide_we = '1' else oam_we;
+    oam_spr_w <= cm_spr_d when cm_we = '1' else
+                 "10" & to_unsigned(init_cnt mod 16, 4) when hide_we = '1' else
+                 oam_spr;
+    oam_fld_w <= cm_fld_d when cm_we = '1' else
+                 "001"    when hide_we = '1' else
+                 oam_fld;
+    oam_d_w   <= sh_rdata when cm_we = '1' else
+                 x"FF"    when hide_we = '1' else
+                 vid_data;
 
     process (clk_pixel)
     begin
@@ -1341,7 +1379,7 @@ begin
     -- BARRIDO DE COLISION SPRITE<->TILE SOLIDO (punto = COLL_POINT)
     --   Ocurre una vez por frame, durante el blanking vertical (v_cnt >= V_VISIBLE),
     --   momento en el que el fondo no dibuja y el puerto B de atributos esta libre.
-    --   Para cada sprite (0..31):
+    --   Para cada sprite (0..47):
     --     punto = (sx + dx, sy + dy)   con (dx,dy) = COLL_POINT (byte +4 del OAM)
     --     celda = ((punto_x + scroll_x)/8 mod 64) + ((punto_y + scroll_y)/8 mod 32)*64
     --   El SCROLL se aplica igual que en el dibujado (x0_world/y0_world), para que
@@ -1352,8 +1390,11 @@ begin
     --   split). Con split de raster y sprites repartidos entre bandas, solo aciertan
     --   los de esa ultima banda. Sin split (scroll unico) la colision es exacta.
     --   Si SCALE2X esta activo, (dx,dy) se escalan a 0..15 (7 -> 15).
-    --   NO se filtra por Y: se recorren los 32 sprites aunque Y >= 248, asi que
-    --   un sprite "deshabilitado" para dibujar SI puede activar SOLID_HIT.
+    --   Los sprites 0-31 NO se filtran por Y: aunque Y >= 248, un sprite
+    --   "deshabilitado" para dibujar SI puede activar SOLID_HIT (como siempre).
+    --   Los 32-47 (Fase 26) solo cuentan si estan en pantalla (Y < 240): asi
+    --   un programa de 32 sprites, que los deja ocultos, no ve colisiones de
+    --   sprites que no conoce.
     --   La BSRAM de atributo tiene 1 ciclo de latencia: se pide en el ciclo N y
     --   se captura el resultado en N+1.
     -- ========================================================================
@@ -1390,7 +1431,7 @@ begin
                     solid_hit    <= '0';
                 end if;
             else
-                -- coll_phase = 1: barrido de los 32 sprites
+                -- coll_phase = 1: barrido de los 48 sprites
                 if coll_pending = '1' then
                     -- el dato del atributo ya esta disponible; capturar bit 4
                     if attr_dout(4) = '1' then
@@ -1398,11 +1439,11 @@ begin
                     end if;
                     coll_pending <= '0';
                 else
-                    if coll_idx = 32 then
+                    if coll_idx = NSPR then
                         -- fin del barrido
                         coll_phase <= 0;
                     else
-                        cix := to_integer(coll_idx(4 downto 0));
+                        cix := to_integer(coll_idx);
                         ox  := to_integer(unsigned(std_logic_vector'(ob_f(cix)(0) & ob_x(cix))));
                         oy  := to_integer(unsigned(ob_y(cix)));
                         osp2 := ob_f(cix)(1);
@@ -1438,7 +1479,11 @@ begin
                         yce := resize(cwy(10 downto 3) mod 32, 5);  -- celda Y /8 (0..31)
                         -- celda = y_celda * 64 + x_celda
                         coll_addr <= yce & xce;
-                        coll_pending <= '1';
+                        if coll_idx(5) = '1' and unsigned(ob_y(cix)) >= 240 then
+                            coll_pending <= '0';     -- 32-47 oculto: no cuenta
+                        else
+                            coll_pending <= '1';
+                        end if;
                         coll_idx <= coll_idx + 1;
                     end if;
                 end if;
@@ -1517,26 +1562,47 @@ begin
 
     -- ========================================================================
     -- EVALUADOR DE SPRITES CON LINE BUFFER
-    --   Fase 1 (blank): recorrer el OAM, guardar en el line buffer los sprites
-    --   que cruzan la linea actual (hasta 16).
+    --   Fase 1 (margen derecho, h_cnt = SCAN_H+1 .. SCAN_H+48): recorrer los
+    --   48 sprites del OAM y guardar en el line buffer los que cruzan la
+    --   linea fisica SIGUIENTE (hasta 16).
     --   Fase 2 (visible): recorrer el line buffer combinacionalmente y elegir
     --   el primer sprite (menor indice) que cubre el pixel actual.
     --
     --   El OAM esta en RAM distribuida (lectura asincrona): el barrido es rapido (1 sprite/ciclo).
     -- ========================================================================
-    line_y <= y0_log(7 downto 0);
+    -- linea logica de la linea fisica SIGUIENTE (la que se evalua al final de
+    -- esta). En el VBLANK se queda en 239, como cuando el barrido iba al
+    -- principio de la linea: si no, los sprites aparcados en Y >= 248 entrarian
+    -- en el line buffer y marcarian OVERFLOW justo cuando se suele leer.
+    process (clk_pixel)
+    begin
+        if rising_edge(clk_pixel) then
+            if v_cnt = V_TOTAL - 1 then
+                line_y <= (others => '0');
+            elsif v_cnt >= V_VISIBLE - 1 then
+                line_y <= to_unsigned(239, 8);
+            else
+                line_y <= ls_nl;
+            end if;
+        end if;
+    end process;
 
-    -- ---- Fase 1: llenar el line buffer durante el blank ----
+    -- ---- Fase 1: llenar el line buffer en el margen derecho ----
     process (oam_scan, oa_x, oa_y, oa_t, oa_f, line_y, lb_n, h_cnt, rst_n)
-        variable n   : integer range 0 to 31;
+        variable n   : integer range 0 to NSPR-1;
         variable d   : unsigned(8 downto 0);
         variable f   : std_logic_vector(7 downto 0);
         variable row : unsigned(2 downto 0);
     begin
-        n := to_integer(oam_scan(4 downto 0));
+        if oam_scan < NSPR then
+            n := to_integer(oam_scan);
+        else
+            n := 0;
+        end if;
         f := oa_f(n);
-        -- d = line_y - sy ; bit 8 = negativo. line_y <= 239, asi que un
-        -- sy >= 248 nunca da d >= 0: el filtro "sy < 248" queda implicito.
+        -- d = line_y - sy ; bit 8 = negativo. En las lineas visibles
+        -- line_y <= 239, asi que un sy >= 240 nunca da d >= 0: el filtro de
+        -- los sprites ocultos queda implicito.
         d := resize(line_y, 9) - resize(unsigned(oa_y(n)), 9);
         if f(4) = '1' then row := d(3 downto 1); else row := d(2 downto 0); end if;
         if f(7) = '1' then row := not row; end if;
@@ -1544,7 +1610,7 @@ begin
         ev_scale <= f(4);
         lb_din <= f(3) & oa_t(n) & f(5) & f(6) & f(1 downto 0) & std_logic_vector(row) & oa_x(n)(3 downto 0);
         lb_we <= '0';
-        if rst_n = '1' and h_cnt /= 0 and oam_scan < 32 and lb_n < NSL
+        if rst_n = '1' and h_cnt /= SCAN_H and oam_scan < NSPR and lb_n < NSL
            and d(8 downto 4) = 0 and (f(4) = '1' or d(3) = '0') then
             lb_we <= '1';
         end if;
@@ -1557,11 +1623,11 @@ begin
                 lb_n     <= (others => '0');
                 oam_scan <= (others => '0');
                 lb_ready <= '0';
-            elsif h_cnt = 0 then
+            elsif h_cnt = SCAN_H then
                 lb_n     <= (others => '0');
                 oam_scan <= (others => '0');
                 lb_ready <= '0';
-            elsif oam_scan < 32 then
+            elsif oam_scan < NSPR then
                 if lb_we = '1' then
                     lb_n <= lb_n + 1;
                 end if;
@@ -1579,13 +1645,13 @@ begin
                 lb_x(to_integer(lb_n)) <= ev_sx;
                 lb_scale(to_integer(lb_n)) <= ev_scale;
                 lb_pay(to_integer(lb_n))               <= lb_din;
-                lb_idx(to_integer(lb_n(3 downto 0)))   <= oam_scan(4 downto 0);
+                lb_idx(to_integer(lb_n(3 downto 0)))   <= oam_scan;
             end if;
         end if;
     end process;
 
     -- ---- Opacidad: el patron pedido en el ciclo N llega en N+1. El ultimo
-    --   (oam_scan = 31) se guarda en el mismo flanco que activa lb_ready.
+    --   (oam_scan = 47) se guarda en el mismo flanco que activa lb_ready.
     process (clk_pixel)
         variable o : std_logic_vector(7 downto 0);
     begin
@@ -1642,9 +1708,9 @@ begin
     end process;
 
     -- ---- COLISION SPRITE <-> SPRITE (Fase 23) ----
-    --   Etapa 1: registrar lb_hit solo en la zona visible (lineas 0..479 y
-    --            h_cnt < H_VISIBLE; en el margen x0_log se satura en 0/319,
-    --            que repite pixeles reales: no da falsos positivos).
+    --   Etapa 1: registrar lb_hit solo en la zona util (lineas 0..479 y
+    --            h_cnt 40..679). Fase 26: en el margen derecho el line
+    --            buffer ya tiene los sprites de la linea siguiente.
     --   Etapa 2: si hay 2 o mas huecos opacos, tomar los dos de menor hueco
     --            y leer su indice de OAM.
     --   Etapa 3: marcarlos en la mascara del frame.
@@ -1661,7 +1727,7 @@ begin
                 sc_out    <= (others => '0');
                 spr_hit_f <= '0';
             else
-                if v_cnt < V_VISIBLE and h_cnt < H_VISIBLE then
+                if v_cnt < V_VISIBLE and margen = '0' then
                     sc_hit_r <= lb_hit;
                 else
                     sc_hit_r <= (others => '0');
@@ -1683,7 +1749,7 @@ begin
 
                 if v_cnt = V_VISIBLE and h_cnt = 0 then
                     sc_out <= sc_acc;
-                    if sc_acc /= x"00000000" then
+                    if unsigned(sc_acc) /= 0 then
                         spr_hit_f <= '1';
                     else
                         spr_hit_f <= '0';

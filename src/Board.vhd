@@ -129,11 +129,12 @@ architecture arch of Board is
     signal vid_sh_raddr   : std_logic_vector(7 downto 0);
     signal vid_sh_rdata   : std_logic_vector(7 downto 0);
     signal vid_oam_commit : std_logic;
+    signal vid_oam_ext    : std_logic;
     -- IRQ de video y colision sprite<->sprite (Fase 23)
     signal vid_irq_line   : std_logic_vector(7 downto 0);
     signal vid_line_match : std_logic;
     signal vid_irq        : std_logic;
-    signal vid_spr_coll   : std_logic_vector(31 downto 0);
+    signal vid_spr_coll   : std_logic_vector(47 downto 0);
     signal vid_fade       : std_logic_vector(4 downto 0);
 
     -- Generador de reloj 1 MHz para SID
@@ -380,6 +381,7 @@ begin
         sh_raddr     => vid_sh_raddr,
         sh_rdata     => vid_sh_rdata,
         oam_commit_out => vid_oam_commit,
+        oam_ext_out    => vid_oam_ext,
         irq_line_out => vid_irq_line,
         line_match_in => vid_line_match,
         vid_irq      => vid_irq,
@@ -431,6 +433,7 @@ begin
         ls_addr     => vid_ls_addr,
         ls_data     => vid_ls_data,
         oam_commit  => vid_oam_commit,
+        oam_ext     => vid_oam_ext,
         sh_raddr    => vid_sh_raddr,
         sh_rdata    => vid_sh_rdata,
         irq_line    => vid_irq_line,
