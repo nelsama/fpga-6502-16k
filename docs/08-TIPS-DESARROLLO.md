@@ -26,7 +26,7 @@ repetirlos. No es un manual (ver `07-MANUAL-PROGRAMACION.md`), sino una colecci�
 **Síntoma:** en pantalla de "GAME OVER" (o al cambiar de escena) siguen apareciendo
 los sprites de la partida anterior.
 
-**Causa:** el hardware **no borra el OAM** al cambiar de estado. Los 32 sprites
+**Causa:** el hardware **no borra el OAM** al cambiar de estado. Los sprites
 siguen configurados y se dibujan donde estaban.
 
 **Solución:** al terminar la partida (o al cambiar de escena), **borrar los sprites**:

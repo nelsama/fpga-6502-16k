@@ -105,7 +105,7 @@ Cada fila se descompone en un byte de cada plano. El patrón completo son
 ### 2.0.1 Colisión sprite↔tile
 
 El bit 4 del atributo (`SOLIDO`) habilita la detección de colisión: una vez por
-frame, el hardware recorre los 32 sprites y, para el **centro** de cada uno, lee
+frame, el hardware recorre los 48 sprites y, para el **centro** de cada uno, lee
 el atributo de su celda. Si el bit 4 = 1, el sprite “toca” un tile sólido.
 El resultado global es el bit 5 de `$D803` (`SOLID_HIT`).
 
@@ -227,7 +227,7 @@ El punto de colisión (en píxeles de pantalla) es **`(X + dx, Y + dy)`**.
 | esquina inf-der | 7,7 | `$3F` |
 
 **Cómo funciona la detección:** una vez por frame (blanking vertical), el hardware
-recorre los 32 sprites, evalúa `(X+dx, Y+dy)`, mira la celda de 8×8 correspondiente y
+recorre los 48 sprites (los 32-47 solo si `Y < 240`), evalúa `(X+dx, Y+dy)`, mira la celda de 8×8 correspondiente y
 lee el bit 4 (`SOLIDO`) de su atributo. Si está a 1, activa `SOLID_HIT`.
 
 **Uso típico (juego):**
@@ -335,7 +335,7 @@ Comparación: NES = 25, C64 = 16, Master System = 32.
 | **`$C060–$C06F`** | **16 B** | **Bancos de PSRAM: banco de la ventana, puntero y datos (Fase 25, manual §2.8)** | **NUEVO** |
 | `$D400–$D41F` | 32 B | SID | Existente |
 | **`$D800–$D87F`** | **128 B** | **Vídeo** | **NUEVO** |
-| **`$D900–$D99F`** | **160 B** | **OAM sombra (lectura y escritura)** | **NUEVO** |
+| **`$D900–$D9EF`** | **240 B** | **OAM sombra de los 48 sprites (lectura y escritura)** | **NUEVO** |
 | **`$E000–$EFFF`** | **4 KB** | **Ventana a la PSRAM de 4 MB (banco de `$C060/$C061`, Fase 25)** | **NUEVO** |
 | `$FFFA–$FFFF` | 6 B | Vectores | Existente |
 
@@ -499,8 +499,8 @@ Arreglos BSRAM direccionados por separado. La VRAM son **11 bloques**:
 | OAM sombra (`shadow`, en `video_bus`) | 256×8 | 160 (32 × 5) | 1 |
 | **Total** | | | **11** |
 
-> El **OAM NO está en BSRAM**: son 32 sprites × 5 bytes en RAM distribuida (RAM16).
-> Se escribe por el puerto indirecto o desde la **OAM sombra** (`$D900`-`$D99F`, manual §6.5):
+> El **OAM NO está en BSRAM**: son 48 sprites × 5 bytes en RAM distribuida (RAM16).
+> Se escribe por el puerto indirecto o desde la **OAM sombra** (`$D900`-`$D9EF`, manual §6.5):
 > al escribir `$D81D`, el core copia la sombra entera a la OAM al empezar el próximo VBLANK.
 > La **tabla de scroll por línea** se escribe por `$D819`-`$D81C` (manual §8.3).
 
