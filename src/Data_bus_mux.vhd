@@ -93,12 +93,14 @@ begin
                 -- Activos en bajo (1 = sin pulsar). SIN antirrebote.
                 data_bus_out <= buttons_in;
 
-            elsif ((addr_in = x"D803" or addr_in = x"D817" or
+            elsif ((addr_in = x"D802" or addr_in = x"D82F" or
+                    addr_in = x"D803" or addr_in = x"D817" or
                     (addr_unsigned >= x"D820" and addr_unsigned <= x"D824") or
                     addr_in = x"D826" or addr_in = x"D827" or
                     (addr_in(15 downto 8) = x"D9" and unsigned(addr_in(7 downto 0)) < 240))
                    and r_w='1') then
                 -- Registros de LECTURA del video:
+                --   $D802 / $D82F dato de la VRAM (Fase 27)
                 --   $D803 STATUS (VBLANK/OVERFLOW/HIT/READY/SPR_HIT)
                 --   $D817 STATUS del SETUP (bit0=BUSY, bit4=READY)
                 --   $D820 IRQ_STAT, $D821-$D824 SPR_COLL (Fase 23)

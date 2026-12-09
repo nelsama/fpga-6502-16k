@@ -1,8 +1,9 @@
 -- ============================================================================
 -- video_vram.vhd  --  Memoria de video en BSRAM (Fase 5)
 --
--- Arreglos independientes, cada uno inferido como BSRAM en modo
--- Semi Dual Port (escritura por el puerto A, lectura por el puerto B):
+-- Arreglos independientes, cada uno inferido como BSRAM de doble puerto:
+-- puerto A de escritura y, desde la Fase 27, tambien de LECTURA (el CPU lee la
+-- VRAM por $D802/$D82F); puerto B de lectura para el motor de video.
 --
 --   tilemap   : 2048 x 8   (2048 celdas) indice de patron por celda (mapa 64x32)
 --   attr      : 2048 x 8   (2048 celdas) atributo por celda (paleta, flips)
@@ -51,6 +52,11 @@ entity video_vram is
         wr_spr    : in  std_logic;                      -- 1 = escribir patrones de sprite
         wr_addr   : in  std_logic_vector(11 downto 0);  -- 0..4095 (fondo) / 0..2047 (resto)
         wr_data   : in  std_logic_vector(15 downto 0);
+        -- lectura por el puerto A (Fase 27): dato de wr_addr, 1 ciclo de latencia
+        tile_data_a : out std_logic_vector(7 downto 0);
+        attr_data_a : out std_logic_vector(7 downto 0);
+        pat_data_a  : out std_logic_vector(15 downto 0);
+        spr_data_a  : out std_logic_vector(15 downto 0);
 
         -- ====================================================================
         -- Puerto B: lectura (motor de video), 1 ciclo de latencia
@@ -91,6 +97,10 @@ architecture rtl of video_vram is
     signal pat_q  : std_logic_vector(15 downto 0);
     signal spr_q  : std_logic_vector(15 downto 0);
     signal font_q : std_logic_vector(8 downto 0);
+    signal tile_qa : std_logic_vector(7 downto 0);
+    signal attr_qa : std_logic_vector(7 downto 0);
+    signal pat_qa  : std_logic_vector(15 downto 0);
+    signal spr_qa  : std_logic_vector(15 downto 0);
 
 begin
 
@@ -100,20 +110,35 @@ begin
     process (clk_a)
     begin
         if rising_edge(clk_a) then
+            -- modo "normal" del BSRAM (el DPB de Gowin no admite leer antes de
+            -- escribir): en el ciclo que escribe, la salida del puerto A no
+            -- cambia. El CPU nunca lee y escribe en el mismo ciclo.
             if wr_tile = '1' then
                 tile_arr(to_integer(unsigned(wr_addr(10 downto 0)))) <= wr_data(7 downto 0);
+            else
+                tile_qa <= tile_arr(to_integer(unsigned(wr_addr(10 downto 0))));
             end if;
             if wr_attr = '1' then
                 attr_arr(to_integer(unsigned(wr_addr(10 downto 0)))) <= wr_data(7 downto 0);
+            else
+                attr_qa <= attr_arr(to_integer(unsigned(wr_addr(10 downto 0))));
             end if;
             if wr_pat = '1' then
                 pat_arr(to_integer(unsigned(wr_addr))) <= wr_data;
+            else
+                pat_qa <= pat_arr(to_integer(unsigned(wr_addr)));
             end if;
             if wr_spr = '1' then
                 spr_arr(to_integer(unsigned(wr_addr(10 downto 0)))) <= wr_data;
+            else
+                spr_qa <= spr_arr(to_integer(unsigned(wr_addr(10 downto 0))));
             end if;
         end if;
     end process;
+    tile_data_a <= tile_qa;
+    attr_data_a <= attr_qa;
+    pat_data_a  <= pat_qa;
+    spr_data_a  <= spr_qa;
 
     -- ========================================================================
     -- Puerto B: lectura sincrona (1 ciclo de latencia)

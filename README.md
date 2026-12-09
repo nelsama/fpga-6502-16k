@@ -3,7 +3,7 @@
 Computador retro basado en el procesador **MOS 6502** implementado en una [**Sipeed Tang Nano 9K**](https://wiki.sipeed.com/hardware/en/tang/Tang-Nano-9K/Nano-9K.html) (Gowin GW1NR-9). Incluye CPU, memoria RAM/ROM expandida, puertos GPIO bidireccionales, comunicación I2C, SPI, UART, **chip de sonido SID 6581** y **salida de vídeo HDMI** (tiles + sprites, para juegos retro).
 
 > 🆕 **32 KB de RAM** (`$0000-$7FFF`) y 16 KB de ROM (`$8000-$BFFF`). La ROM incluida es el
-> **monitor v3.9.0**, que deja a los programas 30 KB seguidos (`$0800-$7FFF`), lee la
+> **monitor v3.10.0**, que deja a los programas 30 KB seguidos (`$0800-$7FFF`), lee la
 > SD en **FAT16/FAT32** (tarjetas formateadas en el PC), carga archivos de cualquier
 > tamaño en la PSRAM de 4 MB (`PLOAD`, ROM API `ps_load`), oculta los sprites 32-47 al
 > volver de un programa y tiene en su ROM API todo el core de vídeo (IRQ de vídeo,
@@ -31,6 +31,7 @@ Computador retro basado en el procesador **MOS 6502** implementado en una [**Sip
 | Multiplicar y dividir | por software | **multiplicador/divisor 16 bits** (`$C050`-`$C05F`) |
 | Fundido de pantalla | reescribiendo paletas | **fundido a negro o a blanco por hardware** (`$D825`) |
 | Memoria | 32 KB | **+ 4 MB de PSRAM por bancos**: ventana de 4 KB en `$E000` y puerto (`$C060`-`$C06F`) |
+| Puerto de la VRAM | solo escritura, sin auto-incremento | **se lee** (`$D802`) y **avanza solo** (`$D82F`, paso en `$D82E`: 1 o 64 para columnas) (Fase 27) |
 
 **Recursos de la FPGA:**
 
@@ -100,7 +101,7 @@ PSRAM ocupan zonas que antes estaban vacías (`$C060`-`$C06F` y `$E000`-`$EFFF`)
 | `$C050 - $C05F` | 16 bytes | **Multiplicador/divisor** (16×16 → 32, 16/16 con resto) |
 | `$C060 - $C06F` | 16 bytes | **Bancos de PSRAM** (banco de la ventana, puntero de 22 bits y datos) |
 | `$D400 - $D41F` | 32 bytes | **SID 6581** (compatible C64) |
-| `$D800 - $D827` | 40 bytes | **Vídeo** (VRAM indirecta + registros + tabla por línea + commit de la OAM + IRQ + colisión + fundido) |
+| `$D800 - $D82F` | 48 bytes | **Vídeo** (VRAM indirecta con lectura y auto-incremento + registros + tabla por línea + commit de la OAM + IRQ + colisión + fundido) |
 | `$D900 - $D9EF` | 240 bytes | **OAM sombra** de los 48 sprites (lectura y escritura) |
 | `$E000 - $EFFF` | 4 KB | **Ventana a la PSRAM** (4 MB en 1024 bancos de 4 KB) |
 | `$FFFA - $FFFF` | 6 bytes | **Vectores** (mapeados a ROM $BFFA-$BFFF) |
@@ -114,7 +115,7 @@ El CPU controla el motor de video (tiles + sprites, estilo NES/VIC-II) por un
 |-----------|----------|-----|-------------|
 | `$D800` | `VID_ADDR_LO` | W | Byte bajo de la dirección de VRAM |
 | `$D801` | `VID_ADDR_HI` | W | Área (7:6) + pat_hi (5) + banco de tiles (4) + bit3 + dir alta (2:0) |
-| `$D802` | `VID_DATA` | W | Dato; al escribir **dispara** la escritura |
+| `$D802` | `VID_DATA` | R/W | Dato; al escribir **dispara** la escritura; al leer da el dato de la dirección actual (Fase 27) |
 | `$D803` | `STATUS` | R | VBLANK(7), OVERFLOW(6), SOLID_HIT(5), VIDEO_READY(4), SPR_HIT(3) |
 | `$D804/$D805` | `SCROLL_X` lo/hi | W | Scroll X (banda media) |
 | `$D806/$D807` | `SCROLL_Y` lo/hi | W | Scroll Y (banda media) |
@@ -142,6 +143,8 @@ El CPU controla el motor de video (tiles + sprites, estilo NES/VIC-II) por un
 | `$D821-$D824` | `SPR_COLL` | R | Sprites 0-31 que tocaron a otro en el frame anterior (bit *n* = sprite *n*) |
 | `$D825` | `FADE` | W | Fundido: bits 3:0 = nivel (0 normal, 15 negro o blanco), bit 4 = a blanco |
 | `$D826-$D827` | `SPR_COLL2` | R | Lo mismo para los sprites 32-39 y 40-47 |
+| `$D82E` | `VID_STEP` | W | Paso del auto-incremento de `$D82F` (1 tras el reset; 64 = una fila del mapa) |
+| `$D82F` | `VID_DATA_INC` | R/W | Como `$D802` y después avanza la dirección; en los patrones alterna plano 0/1 (manual §2.4b) |
 | `$D900-$D9EF` | `OAM_SHADOW` | R/W | OAM sombra: 240 bytes (48 sprites × 5), mismo formato que la OAM; se lee y se escribe como RAM |
 
 **Areas** (`$D801` bits 7:6): `00`=tilemap, `01`=atributos, `10`=patrones fondo,
@@ -418,7 +421,7 @@ El chip de sonido SID está mapeado en `$D400-$D41F`, igual que en el Commodore 
 
 ## 🖥️ Monitor (ROM)
 
-La ROM incluida es el **monitor v3.9.0** (UART a 115200 baudios). Memoria según su comando `I`:
+La ROM incluida es el **monitor v3.10.0** (UART a 115200 baudios). Memoria según su comando `I`:
 
 | Rango | Uso |
 |---|---|

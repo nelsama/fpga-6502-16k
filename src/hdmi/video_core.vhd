@@ -62,6 +62,15 @@ entity video_core is
         vid_hi      : in  std_logic;
         vid_spr     : in  std_logic;   -- area 11: 1 = patron sprite, 0 = OAM
         vid_bank    : in  std_logic := '0';  -- area 10: banco de patrones de fondo (0/1)
+        -- LECTURA DE LA VRAM POR EL CPU (Fase 27): vid_rd es un pulso por cada
+        -- operacion del puerto (a la vez que vid_we si tambien escribe). Tras
+        -- la escritura se lee vid_raddr por el puerto A y la palabra sale por
+        -- vid_rword (bytes en 7:0; patrones: plano1 & plano0; OAM: 0) cuando
+        -- cambia vid_rdone. Durante init/SETUP no se lee.
+        vid_rd      : in  std_logic := '0';
+        vid_raddr   : in  std_logic_vector(10 downto 0) := (others => '0');
+        vid_rword   : out std_logic_vector(15 downto 0);
+        vid_rdone   : out std_logic;
 
         -- Registros de SCROLL (escritos por el CPU, dominio de video)
         sc_x_in     : in  std_logic_vector(10 downto 0);  -- offset X (0..2047)
@@ -409,6 +418,12 @@ architecture rtl of video_core is
     signal cpu_we_spr  : std_logic := '0';
     signal cpu_wr_addr : std_logic_vector(11 downto 0) := (others => '0');
     signal cpu_wr_data : std_logic_vector(15 downto 0) := (others => '0');
+    -- lectura del CPU por el puerto A (Fase 27)
+    signal rd_st       : integer range 0 to 3 := 0;
+    signal rword_r     : std_logic_vector(15 downto 0) := (others => '0');
+    signal rdone_r     : std_logic := '0';
+    signal tile_qa, attr_qa : std_logic_vector(7 downto 0);
+    signal pat_qa, spr_qa   : std_logic_vector(15 downto 0);
     signal pat_lo      : std_logic_vector(7 downto 0) := (others => '0');
     signal spr_lo      : std_logic_vector(7 downto 0) := (others => '0');
 
@@ -1364,9 +1379,41 @@ begin
                 cpu_we_attr <= we_a;
                 cpu_we_pat  <= we_p;
                 cpu_we_spr  <= we_s;
+
+                -- LECTURA (Fase 27): ciclo del pulso = escritura (si la hay);
+                -- 1: direccion de lectura en el puerto A; 2: la BSRAM la lee;
+                -- 3: se captura y se avisa con vid_rdone.
+                if vid_rd = '1' and init_done = '1' then
+                    rd_st <= 1;
+                elsif rd_st = 1 then
+                    if vid_area = "10" then
+                        cpu_wr_addr <= vid_bank & vid_raddr;
+                    else
+                        cpu_wr_addr <= '0' & vid_raddr;
+                    end if;
+                    rd_st <= 2;
+                elsif rd_st = 2 then
+                    rd_st <= 3;
+                elsif rd_st = 3 then
+                    case vid_area is
+                        when "00"   => rword_r <= x"00" & tile_qa;
+                        when "01"   => rword_r <= x"00" & attr_qa;
+                        when "10"   => rword_r <= pat_qa;
+                        when others =>
+                            if vid_spr = '1' then
+                                rword_r <= spr_qa;
+                            else
+                                rword_r <= (others => '0');   -- OAM: no se lee
+                            end if;
+                    end case;
+                    rdone_r <= not rdone_r;
+                    rd_st <= 0;
+                end if;
             end if;
         end if;
     end process;
+    vid_rword <= rword_r;
+    vid_rdone <= rdone_r;
 
     -- ========================================================================
     -- MUX de lectura de atributo: durante el barrido de colision (blanking
@@ -1535,6 +1582,10 @@ begin
             wr_spr  => wr_spr  or cpu_we_spr,
             wr_addr => wr_addr,
             wr_data => wr_data,
+            tile_data_a => tile_qa,
+            attr_data_a => attr_qa,
+            pat_data_a  => pat_qa,
+            spr_data_a  => spr_qa,
 
             clk_b       => clk_pixel,
             tile_addr_b => std_logic_vector(cell_addr),

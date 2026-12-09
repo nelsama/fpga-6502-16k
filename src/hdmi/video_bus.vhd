@@ -31,10 +31,13 @@
 --       STA $D802   ; dato -> dispara
 --
 -- CRUCE DE DOMINIO (RNF-01, igual que el SID):
---   La escritura de VID_DATA se captura en clk_sys como un TOGGLE de 'write_req'
---   y se sincroniza por doble flop al dominio clk_vid, donde se detecta su flanco
---   para generar un pulso de 1 ciclo. La direccion y el dato NO cruzan (ya estan
---   asentados en registros del CPU). Solo el pulso cruza.
+--   Cada acceso al puerto ($D800-$D802, $D82F) se captura en clk_sys como una
+--   OPERACION (op_*: direccion, dato, area, lectura siguiente) y un TOGGLE de
+--   'op_req', que se sincroniza por doble flop al dominio clk_vid, donde se
+--   detecta su flanco para generar un pulso de 1 ciclo. Los op_* NO cruzan: no
+--   cambian hasta la operacion siguiente (Fase 27; antes se usaban los
+--   registros vivos, que con el auto-incremento cambiarian demasiado pronto).
+--   La lectura vuelve por vid_rword + el toggle vid_rdone.
 -- ============================================================================
 
 library ieee;
@@ -61,6 +64,16 @@ entity video_bus is
         vid_hi       : out std_logic;                 -- 1 = byte alto (plano 1)
         vid_spr      : out std_logic;                 -- 1 = area 11 es patron sprite (0=OAM)
         vid_bank     : out std_logic;                 -- area 10: banco de patrones de fondo (tiles 256-511)
+        -- PUERTO DE VRAM CON LECTURA (Fase 27)
+        --   vid_rd    : pulso de 1 ciclo de clk_vid por cada operacion del
+        --               puerto (con vid_we si ademas escribe): tras la
+        --               escritura, video_core lee vid_raddr por el puerto A.
+        --   vid_rword : palabra leida (bytes: dato; patrones: plano1 & plano0),
+        --               estable desde que cambia vid_rdone (toggle).
+        vid_rd       : out std_logic;
+        vid_raddr    : out std_logic_vector(10 downto 0);
+        vid_rword    : in  std_logic_vector(15 downto 0) := (others => '0');
+        vid_rdone    : in  std_logic := '0';
 
         -- Status de video (registro de LECTURA $D803)
         status_in    : in  std_logic_vector(7 downto 0);
@@ -183,12 +196,42 @@ architecture rtl of video_bus is
     -- ========================================================================
     signal addr_lo_reg : std_logic_vector(7 downto 0) := (others => '0');
     signal addr_hi_reg : std_logic_vector(7 downto 0) := (others => '0');
-    signal data_reg    : std_logic_vector(7 downto 0) := (others => '0');
+
+    -- ========================================================================
+    -- PUERTO DE VRAM (Fase 27): cada acceso del CPU al puerto es una OPERACION
+    -- con todo capturado (escritura opcional + lectura por adelantado de la
+    -- direccion siguiente), porque con el auto-incremento la direccion "viva"
+    -- cambia antes de que el dominio de video la use.
+    --   $D82E VID_STEP (W): paso del auto-incremento (0-255, reset 1)
+    --   $D82F VID_DATA_INC (R/W): como $D802 y despues dir += VID_STEP. En las
+    --         areas de patrones alterna plano 0 / plano 1 (phase) y avanza tras
+    --         el plano 1. Escribir $D800/$D801 pone phase a 0.
+    --   $D802 (R): dato de la direccion actual (patrones: plano segun pat_hi).
+    -- ========================================================================
+    signal op_req      : std_logic := '0';               -- toggle por operacion
+    signal op_we       : std_logic := '0';               -- la operacion escribe
+    signal op_waddr    : std_logic_vector(10 downto 0) := (others => '0');
+    signal op_raddr    : std_logic_vector(10 downto 0) := (others => '0');
+    signal op_data     : std_logic_vector(7 downto 0) := (others => '0');
+    signal op_area     : std_logic_vector(1 downto 0) := (others => '0');
+    signal op_hi       : std_logic := '0';
+    signal op_spr      : std_logic := '0';
+    signal op_bank     : std_logic := '0';
+    signal step_r      : std_logic_vector(7 downto 0) := x"01";
+    signal phase       : std_logic := '0';
+    signal lo_act_d, hi_act_d, dat_act_d, incw_act_d, incr_act_d : std_logic := '0';
+    signal op_pulse    : std_logic := '0';
+    signal rd_s1, rd_s2, rd_s3 : std_logic := '0';
+    signal rd_pend     : std_logic := '0';
+    signal rd_word     : std_logic_vector(15 downto 0) := (others => '0');
+    signal rd_b802     : std_logic_vector(7 downto 0) := (others => '0');
+    signal rd_b82f     : std_logic_vector(7 downto 0) := (others => '0');
+    signal is_vid_inc  : std_logic;
+    signal port_rd     : std_logic;
 
     -- ========================================================================
     -- Toggle de peticion (dominio clk_sys -> dominio clk_vid)
     -- ========================================================================
-    signal write_req   : std_logic := '0';
     signal wr_sync1    : std_logic := '0';
     signal wr_sync2    : std_logic := '0';
     signal wr_sync3    : std_logic := '0';
@@ -247,7 +290,6 @@ architecture rtl of video_bus is
     signal pal_hi_v    : std_logic_vector(3 downto 0) := (others => '0');
     signal pal_hi_v2   : std_logic_vector(3 downto 0) := (others => '0');
     signal ct_s3      : std_logic := '0';
-    signal dat_active_d : std_logic := '0';
 
     -- SETUP por hardware ($D816/$D817): peticion en clk_sys + cruce por toggle.
     signal setup_req     : std_logic := '0';       -- toggle en clk_sys
@@ -300,6 +342,8 @@ begin
     is_vid_lo  <= '1' when cpu_addr = x"D800" else '0';
     is_vid_hi  <= '1' when cpu_addr = x"D801" else '0';
     is_vid_dat <= '1' when cpu_addr = x"D802" else '0';
+    is_vid_inc <= '1' when cpu_addr = x"D82F" else '0';
+    port_rd    <= '1' when cpu_rw = '1' and (is_vid_dat = '1' or is_vid_inc = '1') else '0';
     is_vid_st  <= '1' when cpu_addr = x"D803" else '0';
     is_vid_pal <= '1' when cpu_addr = x"D815" else '0';   -- PAL_HI dispara la escritura
     is_vid_setup   <= '1' when cpu_addr = x"D816" else '0';   -- dispara setup
@@ -402,7 +446,6 @@ begin
     --   'dat_active_d'.
     -- ========================================================================
     process (clk_sys)
-        variable dat_active : std_logic;
         variable pal_active : std_logic;
         variable setup_active : std_logic;
         variable ls_active : std_logic;
@@ -421,11 +464,6 @@ begin
             cm_active_d <= cm_active;
 
             if rst_n = '0' then
-                addr_lo_reg <= (others => '0');
-                addr_hi_reg <= (others => '0');
-                data_reg    <= (others => '0');
-                write_req   <= '0';
-                dat_active_d <= '0';
                 pal_req     <= '0';
                 pal_active_d <= '0';
                 pal_ptr_s   <= (others => '0');
@@ -458,13 +496,6 @@ begin
                 end if;
                 ls_active_d <= ls_active;
 
-                -- '1' si el CPU esta escribiendo AHORA en VID_DATA
-                if cpu_rw = '0' and is_vid_dat = '1' then
-                    dat_active := '1';
-                else
-                    dat_active := '0';
-                end if;
-
                 -- '1' si el CPU esta escribiendo AHORA en PAL_HI ($D815)
                 if cpu_rw = '0' and is_vid_pal = '1' then
                     pal_active := '1';
@@ -479,22 +510,11 @@ begin
                     setup_active := '0';
                 end if;
 
-                if cpu_rw = '0' and is_vid_lo = '1' then
-                    addr_lo_reg <= cpu_data_in;
-                elsif cpu_rw = '0' and is_vid_hi = '1' then
-                    addr_hi_reg <= cpu_data_in;
-                elsif cpu_rw = '0' and cpu_addr = x"D813" then
+                if cpu_rw = '0' and cpu_addr = x"D813" then
                     pal_ptr_r <= cpu_data_in(5 downto 0);
                 elsif cpu_rw = '0' and cpu_addr = x"D814" then
                     pal_lo_r <= cpu_data_in;
                 end if;
-
-                -- Escritura de VID_DATA: solo en el PRIMER ciclo (flanco 0->1)
-                if (dat_active = '1') and (dat_active_d = '0') then
-                    data_reg  <= cpu_data_in;
-                    write_req <= not write_req;   -- toggle: UNA vez por escritura
-                end if;
-                dat_active_d <= dat_active;
 
                 -- Escritura de PAL_HI ($D815): en el PRIMER ciclo -> latchear
                 -- el puntero actual y el color, disparar el toggle y auto-incrementar.
@@ -574,7 +594,7 @@ begin
                     ls_wr_out <= '0';
                 end if;
 
-                wr_sync1 <= write_req;
+                wr_sync1 <= op_req;
                 wr_sync2 <= wr_sync1;
                 wr_sync3 <= wr_sync2;
 
@@ -753,13 +773,154 @@ begin
     --            banco: 0 = tiles 0-255, 1 = tiles 256-511 ($90/$B0).
     --            En las demas areas se ignora.
     -- ========================================================================
-    vid_we   <= write_pulse;
-    vid_area <= addr_hi_reg(7 downto 6);
-    vid_addr <= addr_hi_reg(2 downto 0) & addr_lo_reg;
-    vid_data <= data_reg;
-    vid_hi   <= addr_hi_reg(5);
-    vid_spr  <= addr_hi_reg(3);   -- area 11: 1 = patron sprite, 0 = OAM
-    vid_bank <= addr_hi_reg(4);   -- area 10: banco de patrones de fondo
+    -- (Fase 27) todo sale de la operacion capturada, no de los registros vivos
+    vid_we    <= write_pulse and op_we;
+    vid_rd    <= write_pulse;
+    vid_area  <= op_area;
+    vid_addr  <= op_waddr;
+    vid_raddr <= op_raddr;
+    vid_data  <= op_data;
+    vid_hi    <= op_hi;
+    vid_spr   <= op_spr;    -- area 11: 1 = patron sprite, 0 = OAM
+    vid_bank  <= op_bank;   -- area 10: banco de patrones de fondo
+
+    -- ========================================================================
+    -- PUERTO DE VRAM (Fase 27): registros de direccion, operaciones y lectura
+    --   Cada evento se detecta en su PRIMER ciclo (como VID_DATA antes). Los
+    --   registros de direccion se siguen escribiendo en cada flanco mientras
+    --   el CPU escribe, como siempre.
+    -- ========================================================================
+    process (clk_sys)
+        variable a, na : unsigned(10 downto 0);
+        variable pat   : std_logic;
+        variable go    : std_logic;
+        variable lo_a, hi_a, dat_a, iw_a, ir_a : std_logic;
+    begin
+        if rising_edge(clk_sys) then
+            if rst_n = '0' then
+                addr_lo_reg <= (others => '0');
+                addr_hi_reg <= (others => '0');
+                op_req  <= '0';
+                op_we   <= '0';
+                step_r  <= x"01";
+                phase   <= '0';
+                lo_act_d <= '0'; hi_act_d <= '0'; dat_act_d <= '0';
+                incw_act_d <= '0'; incr_act_d <= '0';
+                rd_pend <= '0';
+            else
+                lo_a  := not cpu_rw and is_vid_lo;
+                hi_a  := not cpu_rw and is_vid_hi;
+                dat_a := not cpu_rw and is_vid_dat;
+                iw_a  := not cpu_rw and is_vid_inc;
+                ir_a  := cpu_rw and is_vid_inc;
+                if lo_a = '1' then
+                    addr_lo_reg <= cpu_data_in;
+                elsif hi_a = '1' then
+                    addr_hi_reg <= cpu_data_in;
+                end if;
+                if cpu_rw = '0' and cpu_addr = x"D82E" then
+                    step_r <= cpu_data_in;
+                end if;
+
+                a := unsigned(std_logic_vector'(addr_hi_reg(2 downto 0) & addr_lo_reg));
+                if addr_hi_reg(7 downto 6) = "10" or
+                   (addr_hi_reg(7 downto 6) = "11" and addr_hi_reg(3) = '1') then
+                    pat := '1';
+                else
+                    pat := '0';
+                end if;
+                go := '0';
+                if lo_a = '1' and lo_act_d = '0' then
+                    op_we    <= '0';
+                    op_raddr <= addr_hi_reg(2 downto 0) & cpu_data_in;
+                    op_area  <= addr_hi_reg(7 downto 6);
+                    op_spr   <= addr_hi_reg(3);
+                    op_bank  <= addr_hi_reg(4);
+                    phase    <= '0';
+                    go := '1';
+                elsif hi_a = '1' and hi_act_d = '0' then
+                    op_we    <= '0';
+                    op_raddr <= cpu_data_in(2 downto 0) & addr_lo_reg;
+                    op_area  <= cpu_data_in(7 downto 6);
+                    op_spr   <= cpu_data_in(3);
+                    op_bank  <= cpu_data_in(4);
+                    phase    <= '0';
+                    go := '1';
+                elsif dat_a = '1' and dat_act_d = '0' then
+                    -- $D802: escribe en la direccion actual y la relee
+                    op_we    <= '1';
+                    op_waddr <= std_logic_vector(a);
+                    op_raddr <= std_logic_vector(a);
+                    op_data  <= cpu_data_in;
+                    op_hi    <= addr_hi_reg(5);
+                    op_area  <= addr_hi_reg(7 downto 6);
+                    op_spr   <= addr_hi_reg(3);
+                    op_bank  <= addr_hi_reg(4);
+                    go := '1';
+                elsif (iw_a = '1' and incw_act_d = '0') or (ir_a = '1' and incr_act_d = '0') then
+                    -- $D82F: escribe (o lee) y avanza
+                    na := a + resize(unsigned(step_r), 11);
+                    if pat = '1' then
+                        if phase = '0' then
+                            na := a;                -- plano 0: no avanza
+                        end if;
+                        op_hi <= phase;
+                        phase <= not phase;
+                    else
+                        op_hi <= addr_hi_reg(5);
+                    end if;
+                    op_we    <= iw_a;
+                    op_waddr <= std_logic_vector(a);
+                    op_raddr <= std_logic_vector(na);
+                    op_data  <= cpu_data_in;
+                    op_area  <= addr_hi_reg(7 downto 6);
+                    op_spr   <= addr_hi_reg(3);
+                    op_bank  <= addr_hi_reg(4);
+                    addr_lo_reg <= std_logic_vector(na(7 downto 0));
+                    addr_hi_reg(2 downto 0) <= std_logic_vector(na(10 downto 8));
+                    go := '1';
+                end if;
+                if go = '1' then
+                    op_req <= not op_req;
+                end if;
+                lo_act_d   <= lo_a;
+                hi_act_d   <= hi_a;
+                dat_act_d  <= dat_a;
+                incw_act_d <= iw_a;
+                incr_act_d <= ir_a;
+            end if;
+
+            -- lectura de vuelta: vid_rword es estable desde que cambia
+            -- vid_rdone. Mientras el CPU lee $D802/$D82F el dato no cambia.
+            rd_s1 <= vid_rdone;
+            rd_s2 <= rd_s1;
+            rd_s3 <= rd_s2;
+            if port_rd = '0' then
+                if rd_pend = '1' or rd_s2 /= rd_s3 then
+                    rd_word <= vid_rword;
+                    rd_pend <= '0';
+                end if;
+                if (addr_hi_reg(7 downto 6) = "10" or
+                    (addr_hi_reg(7 downto 6) = "11" and addr_hi_reg(3) = '1')) then
+                    if addr_hi_reg(5) = '1' then
+                        rd_b802 <= rd_word(15 downto 8);
+                    else
+                        rd_b802 <= rd_word(7 downto 0);
+                    end if;
+                    if phase = '1' then
+                        rd_b82f <= rd_word(15 downto 8);
+                    else
+                        rd_b82f <= rd_word(7 downto 0);
+                    end if;
+                else
+                    rd_b802 <= rd_word(7 downto 0);
+                    rd_b82f <= rd_word(7 downto 0);
+                end if;
+            elsif rd_s2 /= rd_s3 then
+                rd_pend <= '1';
+            end if;
+        end if;
+    end process;
 
     -- ========================================================================
     -- Lectura del STATUS por el CPU (r_w=1)
@@ -772,6 +933,8 @@ begin
                          when (cpu_rw = '1' and is_vid_setupst = '1')
                     else sh_cpu_q when (cpu_rw = '1' and sh_sel = '1')
                     else irq_q when (cpu_rw = '1' and irq_sel = '1')
+                    else rd_b802 when (cpu_rw = '1' and is_vid_dat = '1')
+                    else rd_b82f when (cpu_rw = '1' and is_vid_inc = '1')
                     else (others => 'Z');
 
 end architecture;
