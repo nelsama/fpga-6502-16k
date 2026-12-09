@@ -3,10 +3,11 @@
 Computador retro basado en el procesador **MOS 6502** implementado en una [**Sipeed Tang Nano 9K**](https://wiki.sipeed.com/hardware/en/tang/Tang-Nano-9K/Nano-9K.html) (Gowin GW1NR-9). Incluye CPU, memoria RAM/ROM expandida, puertos GPIO bidireccionales, comunicación I2C, SPI, UART, **chip de sonido SID 6581** y **salida de vídeo HDMI** (tiles + sprites, para juegos retro).
 
 > 🆕 **32 KB de RAM** (`$0000-$7FFF`) y 16 KB de ROM (`$8000-$BFFF`). La ROM incluida es el
-> **monitor v3.8.0**, que deja a los programas 30 KB seguidos (`$0800-$7FFF`), lee la
+> **monitor v3.9.0**, que deja a los programas 30 KB seguidos (`$0800-$7FFF`), lee la
 > SD en **FAT16/FAT32** (tarjetas formateadas en el PC), carga archivos de cualquier
-> tamaño en la PSRAM de 4 MB (`PLOAD`, ROM API `ps_load`) y oculta los sprites 32-47 al
-> volver de un programa.
+> tamaño en la PSRAM de 4 MB (`PLOAD`, ROM API `ps_load`), oculta los sprites 32-47 al
+> volver de un programa y tiene en su ROM API todo el core de vídeo (IRQ de vídeo,
+> colisión de 48 sprites y fundido incluidos).
 
 ### Novedades (noviembre-diciembre de 2026)
 
@@ -417,12 +418,12 @@ El chip de sonido SID está mapeado en `$D400-$D41F`, igual que en el Commodore 
 
 ## 🖥️ Monitor (ROM)
 
-La ROM incluida es el **monitor v3.8.0** (UART a 115200 baudios). Memoria según su comando `I`:
+La ROM incluida es el **monitor v3.9.0** (UART a 115200 baudios). Memoria según su comando `I`:
 
 | Rango | Uso |
 |---|---|
 | `$0002-$00FF` | Página cero |
-| `$0200-$077D` | Variables del monitor y del FAT: **no usar** |
+| `$0200-$077D` | Variables del monitor y del FAT, y desde la v3.9.0 las de vídeo de la ROM en `$0770-$077D`: **no usar** |
 | `$077E-$077F` | Vector de IRQ (v3.6.0): el monitor hace `JMP ($077E)`; un programa pone ahí su rutina |
 | `$0780-$07FF` | Pila de software del monitor: **no usar** |
 | `$0800-$7FFF` | RAM para programas |
