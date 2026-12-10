@@ -3,7 +3,7 @@
 Computador retro basado en el procesador **MOS 6502** implementado en una [**Sipeed Tang Nano 9K**](https://wiki.sipeed.com/hardware/en/tang/Tang-Nano-9K/Nano-9K.html) (Gowin GW1NR-9). Incluye CPU, memoria RAM/ROM expandida, puertos GPIO bidireccionales, comunicación I2C, SPI, UART, **chip de sonido SID 6581** y **salida de vídeo HDMI** (tiles + sprites, para juegos retro).
 
 > 🆕 **32 KB de RAM** (`$0000-$7FFF`) y 16 KB de ROM (`$8000-$BFFF`). La ROM incluida es el
-> **monitor v3.10.0**, que deja a los programas 30 KB seguidos (`$0800-$7FFF`), lee la
+> **monitor v3.11.0**, que deja a los programas 30 KB seguidos (`$0800-$7FFF`), lee la
 > SD en **FAT16/FAT32** (tarjetas formateadas en el PC), carga archivos de cualquier
 > tamaño en la PSRAM de 4 MB (`PLOAD`, ROM API `ps_load`), oculta los sprites 32-47 al
 > volver de un programa y tiene en su ROM API todo el core de vídeo (IRQ de vídeo,
@@ -32,6 +32,7 @@ Computador retro basado en el procesador **MOS 6502** implementado en una [**Sip
 | Fundido de pantalla | reescribiendo paletas | **fundido a negro o a blanco por hardware** (`$D825`) |
 | Memoria | 32 KB | **+ 4 MB de PSRAM por bancos**: ventana de 4 KB en `$E000` y puerto (`$C060`-`$C06F`) |
 | Puerto de la VRAM | solo escritura, sin auto-incremento | **se lee** (`$D802`) y **avanza solo** (`$D82F`, paso en `$D82E`: 1 o 64 para columnas) (Fase 27) |
+| Tabla de scroll por línea | una escritura por línea | **franjas**: un valor en N líneas con una escritura (`LS_COUNT`, `$D828`) (Fase 28) |
 
 **Recursos de la FPGA:**
 
@@ -143,6 +144,7 @@ El CPU controla el motor de video (tiles + sprites, estilo NES/VIC-II) por un
 | `$D821-$D824` | `SPR_COLL` | R | Sprites 0-31 que tocaron a otro en el frame anterior (bit *n* = sprite *n*) |
 | `$D825` | `FADE` | W | Fundido: bits 3:0 = nivel (0 normal, 15 negro o blanco), bit 4 = a blanco |
 | `$D826-$D827` | `SPR_COLL2` | R | Lo mismo para los sprites 32-39 y 40-47 |
+| `$D828` | `LS_COUNT` | W | Líneas de la tabla por línea que escribe cada `LS_HI` (1 tras el reset; 0 = 256) |
 | `$D82E` | `VID_STEP` | W | Paso del auto-incremento de `$D82F` (1 tras el reset; 64 = una fila del mapa) |
 | `$D82F` | `VID_DATA_INC` | R/W | Como `$D802` y después avanza la dirección; en los patrones alterna plano 0/1 (manual §2.4b) |
 | `$D900-$D9EF` | `OAM_SHADOW` | R/W | OAM sombra: 240 bytes (48 sprites × 5), mismo formato que la OAM; se lee y se escribe como RAM |
@@ -421,7 +423,7 @@ El chip de sonido SID está mapeado en `$D400-$D41F`, igual que en el Commodore 
 
 ## 🖥️ Monitor (ROM)
 
-La ROM incluida es el **monitor v3.10.0** (UART a 115200 baudios). Memoria según su comando `I`:
+La ROM incluida es el **monitor v3.11.0** (UART a 115200 baudios). Memoria según su comando `I`:
 
 | Rango | Uso |
 |---|---|

@@ -139,10 +139,15 @@ entity video_bus is
         --   $D81C LS_HI   (W): bits 2:0 = bits 10:8 del valor; bit 7 = tabla
         --                      (0 = X, 1 = Y). ESCRIBE la entrada y LS_LINE++
         --                      (satura en 255).
+        --   $D828 LS_COUNT (W, Fase 28): cuantas lineas escribe cada LS_HI
+        --                      (1-255, 0 = 256; 1 tras el reset). LS_LINE
+        --                      avanza LS_COUNT (satura en 255). video_core
+        --                      copia el valor en esas lineas (no pasa de la 255).
         ls_ctrl_out  : out std_logic_vector(1 downto 0);
         ls_wr_out    : out std_logic;                    -- pulso (dominio video)
         ls_addr_out  : out std_logic_vector(8 downto 0); -- tabla(1) & linea(8)
         ls_data_out  : out std_logic_vector(10 downto 0);
+        ls_cnt_out   : out std_logic_vector(7 downto 0); -- lineas (0 = 256)
 
         -- OAM SOMBRA (Fase 22; 48 sprites desde la Fase 26)
         --   $D900-$D9EF (W): 240 bytes = 48 sprites x 5 campos, mismo formato
@@ -313,6 +318,9 @@ architecture rtl of video_bus is
     signal ls_sync1, ls_sync2, ls_sync3 : std_logic := '0';
     signal ls_addr_v, ls_addr_v2 : std_logic_vector(8 downto 0) := (others => '0');
     signal ls_data_v, ls_data_v2 : std_logic_vector(10 downto 0) := (others => '0');
+    signal ls_count_r  : std_logic_vector(7 downto 0) := x"01";   -- $D828
+    signal ls_cnt_s    : std_logic_vector(7 downto 0) := x"01";   -- latcheado
+    signal ls_cnt_v, ls_cnt_v2 : std_logic_vector(7 downto 0) := x"01";
 
     -- OAM SOMBRA ($D900-$D9EF) y peticion de copia ($D81D)
     type shadow_t is array (0 to 255) of std_logic_vector(7 downto 0);
@@ -472,6 +480,7 @@ begin
                 ls_req      <= '0';
                 ls_active_d <= '0';
                 ls_line_r   <= (others => '0');
+                ls_count_r  <= x"01";
             else
                 -- '1' si el CPU esta escribiendo AHORA en LS_HI ($D81C)
                 if cpu_rw = '0' and cpu_addr = x"D81C" then
@@ -483,14 +492,22 @@ begin
                     ls_line_r <= cpu_data_in;
                 elsif cpu_rw = '0' and cpu_addr = x"D81B" then
                     ls_lo_r <= cpu_data_in;
+                elsif cpu_rw = '0' and cpu_addr = x"D828" then
+                    ls_count_r <= cpu_data_in;
                 end if;
-                -- Escritura de LS_HI: en el PRIMER ciclo -> latchear entrada y
-                -- valor, toggle, y LS_LINE++ (satura en 255, como PAL_PTR).
+                -- Escritura de LS_HI: en el PRIMER ciclo -> latchear entrada,
+                -- valor y cuantas lineas, toggle, y LS_LINE += LS_COUNT
+                -- (satura en 255, como PAL_PTR; con LS_COUNT = 1, como antes).
                 if (ls_active = '1') and (ls_active_d = '0') then
                     ls_addr_s <= cpu_data_in(7) & ls_line_r;
                     ls_data_s <= cpu_data_in(2 downto 0) & ls_lo_r;
-                    if ls_line_r /= x"FF" then
-                        ls_line_r <= std_logic_vector(unsigned(ls_line_r) + 1);
+                    ls_cnt_s  <= ls_count_r;
+                    if ls_count_r = x"00" then
+                        ls_line_r <= x"FF";
+                    elsif resize(unsigned(ls_line_r), 9) + unsigned(ls_count_r) > 255 then
+                        ls_line_r <= x"FF";
+                    else
+                        ls_line_r <= std_logic_vector(unsigned(ls_line_r) + unsigned(ls_count_r));
                     end if;
                     ls_req <= not ls_req;
                 end if;
@@ -585,6 +602,8 @@ begin
                 ls_addr_v2 <= ls_addr_v;
                 ls_data_v  <= ls_data_s;
                 ls_data_v2 <= ls_data_v;
+                ls_cnt_v   <= ls_cnt_s;
+                ls_cnt_v2  <= ls_cnt_v;
                 ls_sync1 <= ls_req;
                 ls_sync2 <= ls_sync1;
                 ls_sync3 <= ls_sync2;
@@ -653,6 +672,7 @@ begin
     -- Salidas de la tabla por linea
     ls_addr_out <= ls_addr_v2;
     ls_data_out <= ls_data_v2;
+    ls_cnt_out  <= ls_cnt_v2;
 
     -- OAM SOMBRA: BSRAM de doble puerto.
     --   Puerto A (clk_sys): la direccion del CPU entra directa, como en la ROM.

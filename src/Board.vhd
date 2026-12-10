@@ -129,6 +129,7 @@ architecture arch of Board is
     signal vid_ls_wr   : std_logic;
     signal vid_ls_addr : std_logic_vector(8 downto 0);
     signal vid_ls_data : std_logic_vector(10 downto 0);
+    signal vid_ls_cnt  : std_logic_vector(7 downto 0);     -- Fase 28: LS_COUNT
     -- OAM sombra ($D900-$D99F, copia con $D81D)
     signal vid_sh_raddr   : std_logic_vector(7 downto 0);
     signal vid_sh_rdata   : std_logic_vector(7 downto 0);
@@ -386,6 +387,7 @@ begin
         ls_wr_out    => vid_ls_wr,
         ls_addr_out  => vid_ls_addr,
         ls_data_out  => vid_ls_data,
+        ls_cnt_out   => vid_ls_cnt,
         sh_raddr     => vid_sh_raddr,
         sh_rdata     => vid_sh_rdata,
         oam_commit_out => vid_oam_commit,
@@ -444,6 +446,7 @@ begin
         ls_wr       => vid_ls_wr,
         ls_addr     => vid_ls_addr,
         ls_data     => vid_ls_data,
+        ls_cnt      => vid_ls_cnt,
         oam_commit  => vid_oam_commit,
         oam_ext     => vid_oam_ext,
         sh_raddr    => vid_sh_raddr,

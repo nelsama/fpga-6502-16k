@@ -141,6 +141,10 @@ entity video_core is
         ls_wr       : in std_logic := '0';
         ls_addr     : in std_logic_vector(8 downto 0) := (others => '0');
         ls_data     : in std_logic_vector(10 downto 0) := (others => '0');
+        --   ls_cnt     : cuantas lineas seguidas reciben el valor (Fase 28,
+        --                LS_COUNT; 0 = 256). Se copian a 1 linea por ciclo, sin
+        --                pasar de la 255, con una cola de 4 peticiones.
+        ls_cnt      : in std_logic_vector(7 downto 0) := x"01";
 
         -- OAM SOMBRA (Fase 22, $D900-$D9EF y $D81D en video_bus)
         --   oam_commit : pulso: copiar la sombra a la OAM en el siguiente VBLANK.
@@ -366,6 +370,22 @@ architecture rtl of video_core is
     signal ls_raddr : unsigned(8 downto 0) := (others => '0');
     signal ls_q     : std_logic_vector(10 downto 0) := (others => '0');
     signal ls_nl    : unsigned(7 downto 0) := (others => '0');   -- linea logica siguiente
+    -- REPETICION (Fase 28): cola de peticiones (direccion, valor, lineas) y
+    -- motor que escribe una linea por ciclo de clk_pixel (256 lineas = 9,5 us).
+    -- Una peticion de menos de ~95 lineas termina antes de que el CPU pueda
+    -- escribir la siguiente; con 4 en cola no se pierde ninguna en la practica
+    -- (la tabla tiene 256 lineas por eje).
+    type lsq_addr_t is array (0 to 3) of unsigned(8 downto 0);
+    type lsq_data_t is array (0 to 3) of std_logic_vector(10 downto 0);
+    type lsq_cnt_t  is array (0 to 3) of unsigned(8 downto 0);
+    signal lsq_addr : lsq_addr_t := (others => (others => '0'));
+    signal lsq_data : lsq_data_t := (others => (others => '0'));
+    signal lsq_cnt  : lsq_cnt_t  := (others => (others => '0'));
+    signal lsq_n    : integer range 0 to 4 := 0;
+    signal lsr_busy : std_logic := '0';
+    signal lsr_addr : unsigned(8 downto 0) := (others => '0');
+    signal lsr_data : std_logic_vector(10 downto 0) := (others => '0');
+    signal lsr_rem  : unsigned(8 downto 0) := (others => '0');
     signal lsc_s1, lsc_s2 : std_logic_vector(1 downto 0) := "00";
     signal lsx_next, lsy_next : std_logic_vector(10 downto 0) := (others => '0');
 
@@ -778,11 +798,58 @@ begin
     -- Dir. de lectura: X (bit 8 = 0) salvo en H_TOTAL-3, que se lee la Y
     ls_raddr <= ('1' & ls_nl) when h_cnt = H_TOTAL - 3 else ('0' & ls_nl);
 
+    -- cola y motor de repeticion (Fase 28)
+    process (clk_pixel)
+        variable n    : integer range 0 to 4;
+        variable cnt  : unsigned(8 downto 0);
+        variable pop  : std_logic;
+    begin
+        if rising_edge(clk_pixel) then
+            n   := lsq_n;
+            pop := '0';
+            if lsr_busy = '1' then
+                -- ultima linea de la peticion, o la 255 de su tabla
+                if lsr_rem = 1 or lsr_addr(7 downto 0) = x"FF" then
+                    lsr_busy <= '0';
+                else
+                    lsr_addr <= lsr_addr + 1;
+                    lsr_rem  <= lsr_rem - 1;
+                end if;
+            elsif n > 0 then
+                lsr_busy <= '1';
+                lsr_addr <= lsq_addr(0);
+                lsr_data <= lsq_data(0);
+                lsr_rem  <= lsq_cnt(0);
+                pop := '1';
+            end if;
+            if pop = '1' then
+                for i in 0 to 2 loop
+                    lsq_addr(i) <= lsq_addr(i + 1);
+                    lsq_data(i) <= lsq_data(i + 1);
+                    lsq_cnt(i)  <= lsq_cnt(i + 1);
+                end loop;
+                n := n - 1;
+            end if;
+            if ls_wr = '1' and n < 4 then
+                if ls_cnt = x"00" then
+                    cnt := to_unsigned(256, 9);
+                else
+                    cnt := resize(unsigned(ls_cnt), 9);
+                end if;
+                lsq_addr(n) <= unsigned(ls_addr);
+                lsq_data(n) <= ls_data;
+                lsq_cnt(n)  <= cnt;
+                n := n + 1;
+            end if;
+            lsq_n <= n;
+        end if;
+    end process;
+
     process (clk_pixel)
     begin
         if rising_edge(clk_pixel) then
-            if ls_wr = '1' then
-                lstab(to_integer(unsigned(ls_addr))) <= ls_data;
+            if lsr_busy = '1' then
+                lstab(to_integer(lsr_addr)) <= lsr_data;
             end if;
             ls_q <= lstab(to_integer(ls_raddr));
         end if;
