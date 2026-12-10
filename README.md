@@ -38,9 +38,9 @@ Computador retro basado en el procesador **MOS 6502** implementado en una [**Sip
 
 | Recurso | Uso | Total |
 |---|---:|---:|
-| Lógica (LUT + ALU + RAM16) | 6341 (74 %) | 8640 |
-| Registros | 3359 (50 %) | 6771 |
-| CLS | 3842 (89 %) | 4320 |
+| Lógica (LUT + ALU + RAM16) | 7072 (82 %) | 8640 |
+| Registros | 3819 (57 %) | 6771 |
+| CLS | 4053 (94 %) | 4320 |
 | BSRAM | 24 (93 %) | 26 |
 | DSP | 2,5 | 10 |
 | PLL | 2 | 2 |

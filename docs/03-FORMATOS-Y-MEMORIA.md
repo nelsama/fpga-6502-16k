@@ -141,7 +141,7 @@ y los 256 del banco 1.
 
 ## 3. Byte de flags de sprite (OAM) — IMPLEMENTADO
 
-OAM de **32 entradas** × **5 bytes**, en **RAM distribuida RAM16** (no BSRAM):
+OAM de **48 entradas** × **5 bytes** (32 hasta la Fase 25; manual §6.6), en **RAM distribuida RAM16** (no BSRAM):
 
 | Offset | Campo | Descripción |
 |--------|-------|-------------|
@@ -345,7 +345,7 @@ Comparación: NES = 25, C64 = 16, Master System = 32.
 |-----------|--------|-----|-------------|
 | `$D800` | `VID_ADDR_LO` | W | Dirección VRAM, byte bajo (8 bits) |
 | `$D801` | `VID_ADDR_HI` | W | Area (7:6) + pat_hi (5) + dir alta (2:0) |
-| `$D802` | `VID_DATA` | W | Dato; **escribirlo dispara la escritura** |
+| `$D802` | `VID_DATA` | R/W | Dato; **escribirlo dispara la escritura**; leerlo da el byte en `VID_ADDR` (Fase 27, manual §2.4b) |
 | `$D803` | `STATUS` | R | VBLANK (7) + OVERFLOW (6) + SOLID_HIT (5) + READY (4) + SPR_HIT (3) |
 | `$D804` | `SCROLL_X_LO` | W | Scroll X (banda media), byte bajo |
 | `$D805` | `SCROLL_X_HI` | W | Scroll X, byte alto (bits 2:0) |
@@ -361,7 +361,11 @@ Registros de interrupción y colisión (Fase 23, manual §10.5 y §11.4):
 | `$D81F` | `IRQ_LINE` | W | Línea lógica de la IRQ de línea (240-255 = nunca) |
 | `$D820` | `IRQ_STAT` | R/W | Pendientes (bit 0 VBLANK, bit 1 línea); escribir 1 borra |
 | `$D821–$D824` | `SPR_COLL` | R | Máscara de colisión sprite↔sprite del frame anterior (bit *n* = sprite *n*) |
+| `$D826–$D827` | `SPR_COLL` | R | Igual, sprites 32-47 (Fase 26, manual §6.6) |
 | `$D825` | `FADE` | W | Fundido (Fase 24, manual §4.6): bits 3:0 nivel, bit 4 a blanco |
+| `$D828` | `LS_COUNT` | R/W | Líneas que rellena cada escritura de la tabla por línea; 0 = 256, reset 1 (Fase 28, manual §8.3) |
+| `$D82E` | `VID_STEP` | R/W | Incremento de `VID_DATA_INC`; reset 1 (Fase 27, manual §2.4b) |
+| `$D82F` | `VID_DATA_INC` | R/W | Lee o escribe el dato y suma `VID_STEP` a la dirección (Fase 27, manual §2.4b) |
 
 ### 5.3 Registros de split de raster (Fase 8, IMPLEMENTADOS)
 
@@ -496,7 +500,7 @@ Arreglos BSRAM direccionados por separado. La VRAM son **11 bloques**:
 | Patrones de sprite | 2048×16 | 2048 (256×8) | 2 |
 | **Fuente (`font_arr`)** | **2048×9** | **768 (96×8), 1bpp** | **1** |
 | Tabla de scroll por línea (`lstab`) | 512×11 | 2 × 256 (X e Y) | 1 |
-| OAM sombra (`shadow`, en `video_bus`) | 256×8 | 160 (32 × 5) | 1 |
+| OAM sombra (`shadow`, en `video_bus`) | 256×8 | 240 (48 × 5) | 1 |
 | **Total** | | | **11** |
 
 > El **OAM NO está en BSRAM**: son 48 sprites × 5 bytes en RAM distribuida (RAM16).
